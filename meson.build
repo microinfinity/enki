@@ -515,6 +515,7 @@ enki_sources = files(
 
   # i18n & Localization
   'src/i18n/locale.cpp',
+  'src/i18n/po_parser.cpp',
   'src/i18n/i18n.cpp',
 
   # Rendering

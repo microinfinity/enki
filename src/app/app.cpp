@@ -2,6 +2,8 @@
 /// @brief ENKI App lifecycle implementation with Native Platform  .
 
 #include "enki/app/app.hpp"
+#include "enki/app/theme.hpp"
+#include "enki/i18n/i18n.hpp"
 #include "enki/shell/surface_host.hpp"
 #include "enki/tree/element.hpp"
 #include "enki/tree/render_object.hpp"
@@ -183,6 +185,8 @@ struct App::Impl {
 #else
         win_cfg.csd         = config.enable_csd;
         win_cfg.transparent = (((config.clear_color >> 24) & 0xFF) < 0xFF) || config.enable_csd;
+        // Obsidian Shell exception: automatically enable compositor backdrop blur for CSD windows
+        win_cfg.blur        = config.enable_blur || (config.enable_csd && ThemeManager::isObsidianEnvironment());
 #endif
 
         auto result = Window::create(*platform, win_cfg);
@@ -1032,6 +1036,14 @@ struct App::Impl {
         // Drain any surfaces closed during event processing safely
         drainPendingSurfaces();
 
+        // 1b. Dispatch any live OS theme & locale updates on the UI thread
+        if (ThemeManager::pollPendingUpdates()) {
+            force_repaint = true;
+        }
+        if (I18n::pollPendingUpdates()) {
+            force_repaint = true;
+        }
+
         // 2. Tick active pointers / gesture timers
         tickPointer();
 
@@ -1092,6 +1104,8 @@ App::App() : impl_(std::make_unique<Impl>()) {
 
 App::~App() {
     if (s_app_instance == this) {
+        I18n::stopWatching();
+        ThemeManager::stopWatching();
         s_app_instance = nullptr;
     }
     if (impl_->root_element) {
@@ -1195,6 +1209,10 @@ Result<std::unique_ptr<App>> App::create(WidgetPtr root_widget, AppConfig config
 
     impl.config      = config;
     impl.root_widget = std::move(root_widget);
+
+    // Start OS theme & locale detection / live watching BEFORE initWindow()
+    ThemeManager::startWatching();
+    I18n::startWatching();
 
     if (!impl.initPlatform()) {
 #if defined(__ANDROID__)

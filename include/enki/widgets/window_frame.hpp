@@ -31,7 +31,10 @@ struct WindowFrameProps {
     Window* window = nullptr;                   ///< Target window
     WidgetPtr content = nullptr;                ///< Application root content widget
     WidgetPtr titlebar = nullptr;               ///< Custom TitleBar widget (auto-created if null)
-    std::string title = "ENKI Application";     ///< Title text (used if titlebar is null)
+    WidgetPtr titlebar_leading = nullptr;       ///< Optional interactive leading widget in auto-created TitleBar
+    WidgetPtr titlebar_title_widget = nullptr;  ///< Optional interactive custom title widget (e.g. tabs, search bar)
+    WidgetPtr titlebar_trailing = nullptr;      ///< Optional interactive trailing widget before window buttons
+    std::string title = "ENKI Application";     ///< Title text (used if titlebar and titlebar_title_widget are null)
 
     float border_radius = 10.0f;                ///< Floating window corner radius (0 when maximized)
     Color border_color = 0x26FFFFFF;            ///< Subtle outer window border
@@ -45,7 +48,10 @@ struct WindowFrameProps {
     std::optional<SvgSlice> border_svg_slice = std::nullopt; ///< Optional 9-slice insets for SVG border
     std::optional<Color> titlebar_background_color = std::nullopt;          ///< Custom active titlebar background color
     std::optional<Color> titlebar_inactive_background_color = std::nullopt; ///< Custom inactive titlebar background color
-    TitleBarStyle titlebar_style = TitleBarStyle::VAXPOS;                  ///< Titlebar style (Default or VAXPOS)
+    std::optional<float> titlebar_height = std::nullopt;                    ///< Custom titlebar height (auto: 48px for Sovereign, 38px otherwise)
+    TitleBarStyle titlebar_style = TitleBarStyle::VAXPOS;                  ///< Titlebar style (Default, VAXPOS, or Sovereign)
+    std::optional<bool> dark_mode = std::nullopt;                           ///< Dark/light polarity (std::nullopt = auto-follow ThemeManager::isDark())
+    std::optional<float> window_opacity = std::nullopt;                     ///< Window background opacity (std::nullopt = auto: Obsidian apps_opacity on Obsidian Shell, 1.0f elsewhere)
 
     float resize_thickness = 6.0f;              ///< Grab thickness of edge resize handles
     float corner_size = 14.0f;                  ///< Grab dimension of corner resize handles

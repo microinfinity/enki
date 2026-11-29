@@ -4,12 +4,14 @@
 
 - **Header Files**:
   - `#include "enki/app/app.hpp"` — Application runner, `AppConfig`, and lifecycle manager.
+  - `#include "enki/app/theme.hpp"` — OS-connected `ThemeManager`, Sovereign `ThemeData`, and reactive `themeBuilder(...)`.
   - `#include "enki/widgets/window_frame.hpp"` — Client-Side Decoration (CSD) container and resize engine.
-  - `#include "enki/widgets/titlebar.hpp"` — Desktop window header with window management buttons.
+  - `#include "enki/widgets/titlebar.hpp"` — Seamless desktop window header with interactive slots and window controls.
 - **Primary Functions**:
   - `enki::runApp(WidgetPtr root, AppConfig config = {})`
   - `enki::windowFrame(WindowFrameProps props)`
   - `enki::titleBar(TitleBarProps props)`
+  - `enki::themeBuilder(fn)`
 - **Underlying Engine**: Direct EGL / OpenGL + Skia GPU Rasterization + Native Wayland (xdg-shell / layer-shell) & X11.
 
 ---
@@ -163,13 +165,19 @@ To create modern, frameless applications with custom titlebars, floating rounded
 | Property | Type | Default | Description |
 |---|---|---|---|
 | `key` | `Key` | `Key::none()` | Optional widget reconciliation key. |
-| `window` | `Window*` | `nullptr` | Target native window instance pointer. |
+| `window` | `Window*` | `nullptr` | Target native window instance pointer (auto-resolved from `App::instance()` if `nullptr`). |
 | `content` | `WidgetPtr` | `nullptr` | Root content widget of your application. |
-| `title` | `std::string` | `"ENKI Application"` | Title text displayed in the header. |
-| `titlebar` | `WidgetPtr` | `nullptr` | Optional custom titlebar widget (automatically created if `nullptr`). |
-| `titlebar_style` | `TitleBarStyle` | `TitleBarStyle::VAXPOS` | Layout and button style: `TitleBarStyle::VAXPOS` or `TitleBarStyle::Default`. |
+| `title` | `std::string` | `"ENKI Application"` | Title text displayed in the header (used when `titlebar` and `titlebar_title_widget` are `nullptr`). |
+| `titlebar` | `WidgetPtr` | `nullptr` | Optional custom titlebar widget (auto-created if `nullptr`). |
+| `titlebar_leading` | `WidgetPtr` | `nullptr` | Optional interactive leading widget in the auto-created `TitleBar` (e.g., app icon, sidebar toggle, nav buttons). Kept outside the drag gesture. |
+| `titlebar_title_widget` | `WidgetPtr` | `nullptr` | Optional interactive custom title widget (e.g., browser/terminal tabs, search bar, segmented control). Kept outside the drag gesture. |
+| `titlebar_trailing` | `WidgetPtr` | `nullptr` | Optional interactive trailing widget placed before the window control buttons (e.g., action buttons, status pills). Kept outside the drag gesture. |
+| `titlebar_style` | `TitleBarStyle` | `TitleBarStyle::VAXPOS` | Built-in CSD preset: `TitleBarStyle::Sovereign`, `TitleBarStyle::VAXPOS`, or `TitleBarStyle::Default`. |
+| `titlebar_height` | `std::optional<float>` | `std::nullopt` | Custom titlebar height in logical pixels (auto: `48.0f` for `Sovereign`, `38.0f` for `VAXPOS` / `Default`). |
+| `dark_mode` | `std::optional<bool>` | `std::nullopt` | Dark/light polarity for CSD controls, title text, and frame rim. When `std::nullopt`, automatically follows `ThemeManager::isDark()` and rebuilds live on OS theme changes. |
+| `window_opacity` | `std::optional<float>` | `std::nullopt` | Window background opacity (`0.0f`..`1.0f`). When `std::nullopt`, automatically follows `ThemeManager::windowOpacity()` (live `apps_opacity` on Obsidian Shell; solid `1.0f` on all other platforms). |
 | `border_radius` | `float` | `10.0f` | Corner radius when floating (automatically becomes `0.0f` when maximized). |
-| `border_color` | `Color` | `0x26FFFFFF` | Subtle outer border outline color. |
+| `border_color` | `Color` | `0x26FFFFFF` | Subtle outer border outline color (automatically adapts to Dark/Light polarity and opacity when left at default). |
 | `border_width` | `float` | `1.0f` | Border stroke thickness in logical pixels. |
 | `background_color` | `Color` | `0xFF0F1117` | Window content background color. |
 | `background_shader` | `std::string` | `""` | SkSL fragment shader code evaluated across the entire window frame background. |
@@ -178,74 +186,104 @@ To create modern, frameless applications with custom titlebars, floating rounded
 | `background_svg` | `std::string` | `""` | Custom SVG background markup for window body. |
 | `border_svg` | `std::string` | `""` | Vector SVG border outline for stylized or fantasy game frames. |
 | `border_svg_slice` | `std::optional<SvgSlice>` | `std::nullopt` | 9-slice insets for scaling the SVG border without corner distortion. |
-| `titlebar_background_color` | `std::optional<Color>` | `std::nullopt` | Active titlebar background color override. |
-| `titlebar_inactive_background_color` | `std::optional<Color>` | `std::nullopt` | Background color when the window loses focus. |
+| `titlebar_background_color` | `std::optional<Color>` | `std::nullopt` | Active titlebar background color override (defaults to `Colors::Transparent` across all 3 styles to blend seamlessly into the window). |
+| `titlebar_inactive_background_color` | `std::optional<Color>` | `std::nullopt` | Inactive titlebar background color override (defaults to `Colors::Transparent`). |
 | `resize_thickness` | `float` | `6.0f` | Grab thickness of the 4 outer edge resize hit-boxes. |
 | `corner_size` | `float` | `14.0f` | Dimension of the 4 corner resize hit-boxes. |
 | `enable_resize` | `bool` | `true` | Whether edge and corner resizing is enabled. |
 
 ### TitleBar Styles (`TitleBarStyle`)
+All three built-in styles use a **seamless transparent header** (`Colors::Transparent`) so they blend natively into the application's window surface without a separate opaque top bar, while adapting text, icon, and rim colors to Dark/Light mode automatically:
+
+- **`TitleBarStyle::Sovereign`**:
+  Obsidian / Sovereign glass aesthetic: 48px seamless header, 22px circular glass control plates on the right (6px gap, 12px margin) with cached SDF specular top/bottom rim lighting and crisp vector stroke glyphs (Minimize, Maximize/Restore, Close), automatically switching shading between Dark and Light modes.
 - **`TitleBarStyle::VAXPOS`**:
-  macOS / VAXPOS aesthetic: Circular "traffic light" control buttons placed on the far left with subtle ambient glow and hover glyphs (Close, Minimize, Maximize), accompanied by a centered window title.
+  Modern circular aesthetic: 38px seamless header with circular "traffic light" control buttons on the right (ambient glow + hover glyphs), centered window title (or interactive `titlebar_title_widget`), and `leading` / `trailing` slots.
 - **`TitleBarStyle::Default`**:
-  Traditional desktop layout: App icon and title aligned on the left, with standard rectangular minimize, maximize, and close buttons on the far right.
+  Clean desktop layout: 38px seamless header with left-aligned `leading` + title (or `titlebar_title_widget`), `trailing` slot, and standard desktop minimize, maximize/restore, and close buttons on the right.
+
+### Interactive Header Slots & Drag Isolation
+In all three `TitleBarStyle` presets, `titlebar_leading`, `titlebar_title_widget`, and `titlebar_trailing` are mounted **outside** the window-drag `GestureDetector`. This allows embedding interactive controls directly inside the CSD header (such as browser/terminal tabs, `+` buttons, search inputs, or action menus) with zero conflict against window dragging, double-click maximize, or right-click window menus — which remain active on all empty header space and plain title text.
+
+### Live OS Theme & Obsidian Shell Opacity Integration
+`App::create()` automatically starts `ThemeManager::startWatching()` and polls live OS theme updates on the UI thread inside `App::run()`:
+- **OS Detection**: Connects live to Obsidian Shell (`$XDG_RUNTIME_DIR/obsidian-shell.sock`), with cross-platform detection for XDG Desktop Portal, GNOME/GTK, KDE Plasma, Windows Registry, macOS, WebAssembly, and Android.
+- **Obsidian Shell Translucency Exception**: When connected to Obsidian Shell, `ThemeManager::isObsidianEnvironment()` is `true`, `App` automatically enables compositor backdrop blur (`win_cfg.blur = true`), and `WindowFrame` applies live `apps_opacity` automatically. On all other platforms/DEs, `windowOpacity()` remains solid `1.0f`.
+- **Reactive UI**: Wrap your root widget in `themeBuilder([](BuildContext&, const ThemeData& theme) { ... })` so colors and CSD polarity rebuild automatically whenever the OS theme changes.
 
 ---
 
 ## Production Code Examples
 
-### Example 1: Full Modern CSD Application (VAXPOS Style)
-*(As used in `widgets_demo/container_demo/` and `widgets_demo/rich_inputs_demo/`)*
+### Example 1: Modern Sovereign CSD with Interactive Header & Live OS Theme
 
 ```cpp
 #include "enki/app/app.hpp"
+#include "enki/app/theme.hpp"
 #include "enki/widgets/flexbox.hpp"
 #include "enki/widgets/container.hpp"
 #include "enki/widgets/text.hpp"
+#include "enki/widgets/button.hpp"
 #include "enki/widgets/window_frame.hpp"
 #include "enki/state/state.hpp"
-#include <iostream>
 
 using namespace enki;
 
 class AppContentState : public State {
 public:
     WidgetPtr build(BuildContext&) override {
-        // Application body content
-        auto body = container({
-            .color = 0xFF0F172A,
-            .align = Alignment::Center,
-            .width = 100_pct,
-            .height = 100_pct,
-            .padding = StyleInsets::all(24_px),
-            .child = column({
-                .justify_content = Justify::Center,
+        return themeBuilder([](BuildContext&, const ThemeData& theme) -> WidgetPtr {
+            // Interactive tabs/actions embedded directly in the Sovereign CSD header
+            auto header_tabs = row(RowProps{
                 .align_items = Align::Center,
-                .gap = StyleValue::point(12.0f),
+                .gap = 8.0f,
                 .children = {
-                    text("Welcome to ENKI", {
-                        .color = 0xFFFFFFFF,
-                        .font_size = 28.0f,
-                        .font_weight = FontWeight::Bold,
+                    container(ContainerProps{
+                        .color = theme.muted_plate,
+                        .border_radius = BorderRadius::circular(8.0f),
+                        .padding = StyleInsets::symmetric(4.0f, 12.0f),
+                        .child = text("Workspace 1", {.color = theme.text, .font_size = 13.0f})
                     }),
-                    text("Client-Side Decorated Window with VAXPOS TitleBar", {
-                        .color = 0xFF94A3B8,
-                        .font_size = 14.0f,
-                    })
+                    Button{
+                        .child = text("+", {.color = theme.on_accent, .font_size = 13.0f}),
+                        .on_pressed = []() { /* Add tab — no drag conflict! */ }
+                    }
                 }
-            })
-        });
+            });
 
-        // Wrap the entire app in WindowFrame
-        return windowFrame(WindowFrameProps{
-            .content = body,
-            .title = "ENKI — CSD Production Showcase",
-            .border_radius = 12.0f,
-            .border_color = 0x3338BDF8,
-            .border_width = 1.5f,
-            .background_color = 0xFF0F172A,
-            .titlebar_style = TitleBarStyle::VAXPOS,
-            .titlebar_background_color = 0x33000000,
+            auto body = container(ContainerProps{
+                .color = Colors::Transparent,
+                .align = Alignment::Center,
+                .width = 100_pct,
+                .height = 100_pct,
+                .padding = StyleInsets::all(24_px),
+                .child = column(ColumnProps{
+                    .justify_content = Justify::Center,
+                    .align_items = Align::Center,
+                    .gap = StyleValue::point(12.0f),
+                    .children = {
+                        text("Welcome to ENKI", {
+                            .color = theme.text,
+                            .font_size = 28.0f,
+                            .font_weight = FontWeight::Bold,
+                        }),
+                        text("Seamless Sovereign CSD + Live OS ThemeManager", {
+                            .color = theme.disabled_text,
+                            .font_size = 14.0f,
+                        })
+                    }
+                })
+            });
+
+            // dark_mode & window_opacity default to std::nullopt -> auto-synced with ThemeManager
+            return windowFrame(WindowFrameProps{
+                .content = body,
+                .titlebar_title_widget = header_tabs,
+                .title = "ENKI — Sovereign CSD",
+                .border_radius = theme.window_radius,
+                .background_color = theme.background,
+                .titlebar_style = TitleBarStyle::Sovereign,
+            });
         });
     }
 };
@@ -260,13 +298,13 @@ public:
 
 int main() {
     AppConfig config;
-    config.title       = "ENKI — CSD Production Showcase";
+    config.title       = "ENKI — Sovereign CSD Showcase";
     config.width       = 1024;
     config.height      = 640;
     config.resizable   = true;
     config.enable_csd  = true; // Enable Client-Side Decorations
     config.app_id      = "org.enki.csd_showcase";
-    config.clear_color = 0x0000004D; // Translucent native surface
+    config.clear_color = 0x00000000; // Transparent framebuffer for rounded corners & Obsidian glass
 
     return runApp(std::make_shared<MainApp>(), config);
 }

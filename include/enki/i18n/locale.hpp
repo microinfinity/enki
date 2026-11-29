@@ -1,18 +1,39 @@
 #pragma once
 /// @file locale.hpp
-/// @brief Locale identification and text directionality for ENKI Framework.
+/// @brief Locale identification, OS locale detection, and text directionality for ENKI Framework.
 ///
-/// Represents an IETF BCP 47 language tag (language, country, script) and
-/// determines right-to-left (RTL) directionality and native OS language querying.
+/// Represents an IETF BCP 47 language tag (language, country, script),
+/// determines right-to-left (RTL) directionality, and queries native OS language settings.
 ///
 /// @copyright ENKI Framework — Apache 2.0 License
 
+#include <algorithm>
+#include <cstdint>
+#include <functional>
 #include <string>
 #include <string_view>
-#include <functional>
-#include <algorithm>
 
 namespace enki {
+
+/// @brief How ENKI selects its active locale.
+enum class LocaleMode : uint8_t {
+    System, ///< Follow the host OS / Obsidian Shell locale automatically
+    Manual, ///< Explicitly overridden by the application or user
+};
+
+/// @brief Provenance of the detected locale.
+enum class LocaleSource : uint8_t {
+    Default,
+    ObsidianSocket,
+    ObsidianConfig,
+    SystemdLocale,
+    PosixEnv,
+    WindowsRegistry,
+    MacOSDefaults,
+    WebNavigator,
+    AndroidConfig,
+    Manual,
+};
 
 /// @brief Represents a standardized Locale identifier.
 struct Locale {
@@ -26,10 +47,13 @@ struct Locale {
         : language(lang), country(ctry), script(scr) {}
 
     /// Parse from BCP-47 or POSIX tag (e.g. "ar-IQ", "ar_IQ.UTF-8", "en_US", "ja").
-    static Locale fromTag(std::string_view tag);
+    [[nodiscard]] static Locale fromTag(std::string_view tag);
 
-    /// Query native operating system default UI locale (Windows, Linux, Android).
-    static Locale system();
+    /// Query native operating system default UI locale (Linux/Obsidian, Windows, macOS, Web, Android).
+    [[nodiscard]] static Locale system();
+
+    /// Human-readable name of a LocaleSource.
+    [[nodiscard]] static std::string_view sourceName(LocaleSource src) noexcept;
 
     /// Check if this locale requires Right-to-Left (RTL) layout & text shaping.
     [[nodiscard]] bool isRTL() const {
@@ -59,6 +83,15 @@ struct Locale {
 
     bool operator==(const Locale& other) const = default;
 };
+
+/// @brief Snapshot of the OS-detected locale and where it was detected from.
+struct SystemLocaleInfo {
+    Locale locale{"en", "US"};
+    LocaleSource source = LocaleSource::Default;
+};
+
+/// @brief Perform full cross-platform OS locale detection with provenance.
+[[nodiscard]] SystemLocaleInfo detectSystemLocale();
 
 } // namespace enki
 

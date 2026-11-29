@@ -1,9 +1,10 @@
 /// @file csd_window_demo.cpp
-/// @brief Interactive showcase for ENKI Client-Side Decorations (CSD).
-/// Demonstrates custom TitleBar, native window dragging, 8-direction resizing,
-/// maximize/restore toggling, and live compositor state synchronization.
+/// @brief Interactive showcase for ENKI Client-Side Decorations (CSD) & Live OS ThemeManager.
+/// Demonstrates Sovereign/VAXPOS/Default TitleBar, native window dragging, 8-direction resizing,
+/// live OS dark/light/Monet theme detection, and reactive ThemeBuilder updates.
 
 #include "enki/app/app.hpp"
+#include "enki/app/theme.hpp"
 #include "enki/widgets/flexbox.hpp"
 #include "enki/widgets/container.hpp"
 #include "enki/widgets/text.hpp"
@@ -22,6 +23,8 @@ class CsdDemoState : public State {
 public:
     bool is_max_ = false;
     bool is_focused_ = true;
+    int style_mode_ = 0;  // 0: Sovereign, 1: VAXPOS, 2: Default
+    int theme_cycle_ = 0; // 0: System (Auto), 1: Dark, 2: Light, 3: Live Monet
 
     SlotId max_slot_ = 0;
     SlotId focus_slot_ = 0;
@@ -54,204 +57,216 @@ public:
     }
 
     WidgetPtr build(BuildContext&) override {
-        // Tag pill helper
-        auto make_tag = [](const std::string& label, Color bg, Color fg) {
-            return container(ContainerProps{
-                .color = 0x4D000000,
-                .border_radius = BorderRadius::circular(12.0f),
-                .padding = StyleInsets::symmetric(4.0f, 12.0f),
-                .child = text(label, TextStyle{
-                    .color = fg,
-                    .font_size = 12.0f,
-                    .font_weight = FontWeight::SemiBold,
-                })
+        return themeBuilder([this](BuildContext&, const ThemeData& theme) -> WidgetPtr {
+            auto make_tag = [&theme](const std::string& label, Color bg, Color fg) {
+                return container(ContainerProps{
+                    .color = bg,
+                    .border_radius = BorderRadius::circular(12.0f),
+                    .border = Border(theme.separator, 1.0f),
+                    .padding = StyleInsets::symmetric(4.0f, 12.0f),
+                    .child = text(label, TextStyle{
+                        .color = fg,
+                        .font_size = 12.0f,
+                        .font_weight = FontWeight::SemiBold,
+                    })
+                });
+            };
+
+            auto status_tag = make_tag(
+                is_max_ ? "State: Maximized" : "State: Floating",
+                theme.muted_plate,
+                theme.text
+            );
+
+            auto focus_tag = make_tag(
+                is_focused_ ? "Active / Focused" : "Inactive",
+                theme.muted_plate,
+                theme.disabled_text
+            );
+
+            std::string os_theme_label = std::string("Theme: ") +
+                std::string(ThemeManager::modeName(theme.mode)) + " (" +
+                std::string(ThemeManager::sourceName(theme.source));
+            if (theme.has_compositor_opacity) {
+                os_theme_label += " · " + std::to_string(static_cast<int>(std::round(theme.windowOpacity() * 100.0f))) + "%";
+            }
+            os_theme_label += ")";
+            auto theme_tag = make_tag(
+                os_theme_label,
+                theme_colors::withAlpha(theme.accent, 0.16f),
+                theme.accent
+            );
+
+            auto header = column(ColumnProps{
+                .align_items = Align::Center,
+                .margin = StyleInsets::only(0.0f, 0.0f, 20.0f, 0.0f),
+                .children = {
+                    text("Client-Side Decorations & Live OS Theme", TextStyle{
+                        .color = theme.text,
+                        .font_size = 24.0f,
+                        .font_weight = FontWeight::Bold,
+                    }),
+                    container(ContainerProps{.height = 6.0f}),
+                    text("Auto-synced with Obsidian Shell, XDG Portal, GTK, KDE, Windows & macOS", TextStyle{
+                        .color = theme.disabled_text,
+                        .font_size = 13.5f,
+                        .font_weight = FontWeight::Medium,
+                    }),
+                }
             });
-        };
 
-        auto status_tag = make_tag(
-            is_max_ ? "State: Maximized" : "State: Floating / Restored",
-            is_max_ ? 0xFF2E7D32 : 0xFF1565C0,
-            0xFFFFFFFF
-        );
+            auto badges_row = row(RowProps{
+                .justify_content = Justify::Center,
+                .gap = 10.0f,
+                .margin = StyleInsets::only(0.0f, 0.0f, 22.0f, 0.0f),
+                .children = { status_tag, focus_tag, theme_tag }
+            });
 
-        auto focus_tag = make_tag(
-            is_focused_ ? "Active / Focused" : "Inactive / Unfocused",
-            is_focused_ ? 0xFF00695C : 0xFF424242,
-            0xFFFFFFFF
-        );
+            static constexpr const char* kThemeCycleNames[] = {
+                "Mode: System (Auto)",
+                "Mode: Dark",
+                "Mode: Light",
+                "Mode: Live Monet"
+            };
 
-        auto header = column(ColumnProps{
-            .align_items = Align::Center,
-            .margin = StyleInsets::only(0.0f, 0.0f, 24.0f, 0.0f),
-            .children = {
-                text("Client-Side Decorations (CSD)", TextStyle{
-                    .color = 0xFFECEFF4,
-                    .font_size = 26.0f,
-                    .font_weight = FontWeight::Bold,
+            auto btn_theme = Button {
+                .child = text(kThemeCycleNames[theme_cycle_], TextStyle{
+                    .color = theme.on_accent,
+                    .font_size = 13.0f,
+                    .font_weight = FontWeight::SemiBold,
                 }),
-                container(ContainerProps{.height = 6.0f}),
-                text(" Native Wayland & X11 Window Frame Architecture", TextStyle{
-                    .color = 0xFF88C0D0,
-                    .font_size = 14.0f,
-                    .font_weight = FontWeight::Medium,
+                .on_pressed = [this]() {
+                    setState([this]() {
+                        theme_cycle_ = (theme_cycle_ + 1) % 4;
+                        if (theme_cycle_ == 0) {
+                            ThemeManager::setMode(ThemeMode::System);
+                        } else if (theme_cycle_ == 1) {
+                            ThemeManager::setMode(ThemeMode::Dark);
+                        } else if (theme_cycle_ == 2) {
+                            ThemeManager::setMode(ThemeMode::Light);
+                        } else {
+                            ThemeManager::setLiveSeed(0x63, 0x66, 0xF1);
+                            ThemeManager::setMode(ThemeMode::Live);
+                        }
+                    });
+                }
+            };
+
+            static constexpr const char* kStyleNames[] = {
+                "CSD: Sovereign",
+                "CSD: VAXPOS",
+                "CSD: Default"
+            };
+
+            auto btn_style = Button {
+                .child = text(kStyleNames[style_mode_], TextStyle{
+                    .color = theme.on_accent,
+                    .font_size = 13.0f,
+                    .font_weight = FontWeight::SemiBold,
                 }),
-            }
-        });
-
-        auto badges_row = row(RowProps{
-            .justify_content = Justify::Center,
-            .gap = 12.0f,
-            .margin = StyleInsets::only(0.0f, 0.0f, 24.0f, 0.0f),
-            .children = { status_tag, focus_tag }
-        });
-
-        // Interactive control buttons inside the app
-        auto btn_maximize = Button {
-            .child = text(is_max_ ? "Restore Window" : "Maximize Window", TextStyle{
-                .color = 0xFFFFFFFF,
-                .font_size = 13.0f,
-                .font_weight = FontWeight::SemiBold,
-            }),
-            .on_pressed = [this]() {
-                if (App::instance()) {
-                    App::instance()->window().toggleMaximize();
+                .on_pressed = [this]() {
+                    setState([this]() { style_mode_ = (style_mode_ + 1) % 3; });
                 }
-            }
-        };
+            };
 
-        auto btn_minimize = Button {
-            .child = text("Minimize Window", TextStyle{
-                .color = 0xFFFFFFFF,
-                .font_size = 13.0f,
-                .font_weight = FontWeight::SemiBold,
-            }),
-            .on_pressed = []() {
-                if (App::instance()) {
-                    App::instance()->window().setMinimized(true);
+            auto btn_maximize = Button {
+                .child = text(is_max_ ? "Restore" : "Maximize", TextStyle{
+                    .color = theme.on_accent,
+                    .font_size = 13.0f,
+                    .font_weight = FontWeight::SemiBold,
+                }),
+                .on_pressed = []() {
+                    if (App::instance()) {
+                        App::instance()->window().toggleMaximize();
+                    }
                 }
-            }
-        };
+            };
 
-        auto btn_fullscreen = Button {
-            .child = text("Toggle Fullscreen", TextStyle{
-                .color = 0xFFFFFFFF,
-                .font_size = 13.0f,
-                .font_weight = FontWeight::SemiBold,
-            }),
-            .on_pressed = []() {
-                if (App::instance()) {
-                    auto& w = App::instance()->window();
-                    w.setFullscreen(!w.isFullscreen());
+            auto btn_fullscreen = Button {
+                .child = text("Fullscreen", TextStyle{
+                    .color = theme.on_accent,
+                    .font_size = 13.0f,
+                    .font_weight = FontWeight::SemiBold,
+                }),
+                .on_pressed = []() {
+                    if (App::instance()) {
+                        auto& w = App::instance()->window();
+                        w.setFullscreen(!w.isFullscreen());
+                    }
                 }
-            }
-        };
+            };
 
-        auto actions_row = row(RowProps{
-            .justify_content = Justify::Center,
-            .gap = 12.0f,
-            .margin = StyleInsets::only(0.0f, 0.0f, 28.0f, 0.0f),
-            .children = { btn_maximize, btn_minimize, btn_fullscreen }
-        });
+            auto actions_row = row(RowProps{
+                .justify_content = Justify::Center,
+                .gap = 12.0f,
+                .margin = StyleInsets::only(0.0f, 0.0f, 26.0f, 0.0f),
+                .children = { btn_theme, btn_style, btn_maximize, btn_fullscreen }
+            });
 
-        // Feature cards
-        auto card1 = container(ContainerProps{
-            .color = 0x8D000000,
-            .border_radius = BorderRadius::circular(8.0f),
-            .border = Border(0x22FFFFFF, 1.0f),
-            .width = 240.0f,
-            .padding = StyleInsets::all(16.0f),
-            .child = column(ColumnProps{
-                .align_items = Align::Start,
-                .children = {
-                    text("Drag & Move", TextStyle{
-                        .color = 0xFF81A1C1,
-                        .font_size = 15.0f,
-                        .font_weight = FontWeight::Bold,
-                    }),
-                    container(ContainerProps{.height = 6.0f}),
-                    text("Click and drag the TitleBar header to seamlessly move the window using native Wayland xdg_toplevel_move and X11 _NET_WM_MOVERESIZE.", TextStyle{
-                        .color = 0xFFD8DEE9,
-                        .font_size = 12.0f,
+            auto make_card = [&theme](const std::string& title, Color title_col, const std::string& body) {
+                return container(ContainerProps{
+                    .color = theme.second_background,
+                    .border_radius = BorderRadius::circular(theme.medium_radius),
+                    .border = Border(theme.separator, 1.0f),
+                    .width = 240.0f,
+                    .padding = StyleInsets::all(16.0f),
+                    .child = column(ColumnProps{
+                        .align_items = Align::Start,
+                        .children = {
+                            text(title, TextStyle{
+                                .color = title_col,
+                                .font_size = 15.0f,
+                                .font_weight = FontWeight::Bold,
+                            }),
+                            container(ContainerProps{.height = 6.0f}),
+                            text(body, TextStyle{
+                                .color = theme.disabled_text,
+                                .font_size = 12.0f,
+                            })
+                        }
                     })
-                }
-            })
-        });
+                });
+            };
 
-        auto card2 = container(ContainerProps{
-            .color = 0x8D000000,
-            .border_radius = BorderRadius::circular(8.0f),
-            .border = Border(0x22FFFFFF, 1.0f),
-            .width = 240.0f,
-            .padding = StyleInsets::all(16.0f),
-            .child = column(ColumnProps{
-                .align_items = Align::Start,
+            auto cards_row = row(RowProps{
+                .justify_content = Justify::Center,
+                .gap = 16.0f,
                 .children = {
-                    text("8-Way Resizing", TextStyle{
-                        .color = 0xFFA3BE8C,
-                        .font_size = 15.0f,
-                        .font_weight = FontWeight::Bold,
-                    }),
-                    container(ContainerProps{.height = 6.0f}),
-                    text("Hover over any edge or corner to see responsive resize cursors and drag to resize smoothly via native compositor protocol.", TextStyle{
-                        .color = 0xFFD8DEE9,
-                        .font_size = 12.0f,
-                    })
+                    make_card("OS Theme Sync", theme.accent,
+                              "Detects live Dark/Light/Monet mode from Obsidian Shell socket, XDG Portal, GTK, KDE, Windows & macOS."),
+                    make_card("Sovereign CSD", theme_colors::accent::Green,
+                              "Circular glass control plates with SDF specular rim, crisp stroke glyphs, and auto theme polarity."),
+                    make_card("Reactive UI", theme_colors::accent::Orange,
+                              "ThemeBuilder and WindowFrame automatically rebuild on the UI thread whenever OS theme changes.")
                 }
-            })
-        });
+            });
 
-        auto card3 = container(ContainerProps{
-            .color = 0x8D000000,
-            .border_radius = BorderRadius::circular(8.0f),
-            .border = Border(0x22FFFFFF, 1.0f),
-            .width = 240.0f,
-            .padding = StyleInsets::all(16.0f),
-            .child = column(ColumnProps{
-                .align_items = Align::Start,
-                .children = {
-                    text("CSD Negotiation", TextStyle{
-                        .color = 0xFFEBCB8B,
-                        .font_size = 15.0f,
-                        .font_weight = FontWeight::Bold,
-                    }),
-                    container(ContainerProps{.height = 6.0f}),
-                    text("Automatic client-side decoration negotiation via zxdg_decoration_manager_v1 on Wayland and _MOTIF_WM_HINTS on X11.", TextStyle{
-                        .color = 0xFFD8DEE9,
-                        .font_size = 12.0f,
-                    })
-                }
-            })
-        });
+            auto main_content = column(ColumnProps{
+                .justify_content = Justify::Center,
+                .align_items = Align::Center,
+                .children = { header, badges_row, actions_row, cards_row }
+            });
 
-        auto cards_row = row(RowProps{
-            .justify_content = Justify::Center,
-            .gap = 16.0f,
-            .children = { card1, card2, card3 }
-        });
+            TitleBarStyle cur_style = TitleBarStyle::Sovereign;
+            if (style_mode_ == 1) cur_style = TitleBarStyle::VAXPOS;
+            else if (style_mode_ == 2) cur_style = TitleBarStyle::Default;
 
-        auto main_content = column(ColumnProps{
-            .justify_content = Justify::Center,
-            .align_items = Align::Center,
-            .children = { header, badges_row, actions_row, cards_row }
-        });
+            auto app_body = container(ContainerProps{
+                .color = Colors::Transparent,
+                .width = StyleValue::percent(100.0f),
+                .height = StyleValue::percent(100.0f),
+                .padding = StyleInsets::all(24.0f),
+                .child = main_content
+            });
 
-        auto app_body = container(ContainerProps{
-            .color = 0x4D000000,
-            .width = StyleValue::percent(100.0f),
-            .height = StyleValue::percent(100.0f),
-            .padding = StyleInsets::all(24.0f),
-            .child = main_content
-        });
-
-        // Wrap the entire app in the WindowFrame
-        return windowFrame(WindowFrameProps{
-            .content = app_body,
-            .title = "ENKI — Client-Side Decorations Showcase",
-            .border_radius = 12.0f,
-            .background_color = 0x4D000000,
-            .titlebar_background_color = 0x4D000000,
-            .titlebar_inactive_background_color = 0x4D000000,
-            .titlebar_style = TitleBarStyle::VAXPOS,
+            // dark_mode left as std::nullopt -> WindowFrame auto-follows ThemeManager::isDark()!
+            return windowFrame(WindowFrameProps{
+                .content = app_body,
+                .title = "ENKI — Sovereign CSD & OS ThemeManager",
+                .border_radius = theme.window_radius,
+                .background_color = theme.background,
+                .titlebar_style = cur_style,
+            });
         });
     }
 };
@@ -266,14 +281,14 @@ public:
 
 int main() {
     AppConfig config;
-    config.title = "ENKI — CSD Showcase";
-    config.width = 920;
+    config.title = "ENKI — CSD & Theme Showcase";
+    config.width = 940;
     config.height = 620;
     config.enable_csd = true;
     config.target_fps  = 0;
     config.vsync       = false;
     config.show_performance_overlay = false;
-    config.clear_color = 0x0000004D;
+    config.clear_color = 0x00000000;
     config.app_id = "org.enki.csd_demo";
 
     auto app_res = App::create(std::make_shared<CsdDemoApp>(), config);

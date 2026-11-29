@@ -24,7 +24,8 @@ namespace enki {
 
 enum class TitleBarStyle {
     Default,    ///< Standard desktop layout: Icon & Title on left, buttons on right
-    VAXPOS,     ///< VAXPOS-inspired layout: Circular buttons on left with hover glyphs & glow, centered title
+    VAXPOS,     ///< VAXPOS-inspired layout: Circular buttons on right with hover glyphs & glow, centered title
+    Sovereign,  ///< ProUI/Obsidian Sovereign glass plate style: 22px circular specular plates with SDF rim & crisp stroke glyphs
 };
 
 // ════════════════════════════════════════════════════════════════
@@ -40,12 +41,13 @@ struct TitleBarProps {
     WidgetPtr title_widget = nullptr;           ///< Optional custom title widget
     WidgetPtr trailing = nullptr;               ///< Optional trailing widget (before buttons)
 
-    float height = 38.0f;                       ///< Titlebar height (default 38px)
-    Color background_color = 0x4D000000;        ///< Active titlebar background
-    Color inactive_background_color = 0x4D000000; ///< Inactive titlebar background
+    float height = 38.0f;                               ///< Titlebar height (default 38px)
+    Color background_color = Colors::Transparent;       ///< Active titlebar background (transparent to blend with window)
+    Color inactive_background_color = Colors::Transparent; ///< Inactive titlebar background (transparent to blend with window)
     Color title_color = 0xFFE6EDF3;             ///< Active title text color
     Color inactive_title_color = 0xFF7D8590;    ///< Inactive title text color
     float font_size = 13.0f;                    ///< Title font size
+    bool dark_mode = true;                      ///< Theme polarity for Sovereign glass plate rendering (dark/light)
     
     // Window control buttons
     bool show_minimize = true;                  ///< Show minimize button

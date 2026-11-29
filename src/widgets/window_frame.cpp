@@ -10,6 +10,7 @@
 #include "enki/widgets/stack.hpp"
 #include "enki/widgets/safe_area.hpp"
 #include "enki/app/app.hpp"
+#include "enki/app/theme.hpp"
 #include "enki/state/state.hpp"
 
 namespace enki {
@@ -23,6 +24,7 @@ public:
     SlotId max_slot_ = 0;
     SlotId focus_slot_ = 0;
     SlotId state_slot_ = 0;
+    SlotId theme_slot_ = 0;
 
     void initState() override {
         State::initState();
@@ -31,6 +33,13 @@ public:
         if (!window_ && App::instance()) {
             window_ = &App::instance()->window();
         }
+        theme_slot_ = ThemeManager::onThemeChanged().connect([this](const ThemeData&) {
+            if (!mounted()) return;
+            const auto* cur_wf = static_cast<const WindowFrame*>(widget());
+            if (cur_wf && (!cur_wf->props.dark_mode.has_value() || !cur_wf->props.window_opacity.has_value())) {
+                setState([]() {});
+            }
+        });
         if (window_) {
             is_maximized_ = window_->isMaximized();
             is_focused_ = window_->isActivated();
@@ -54,6 +63,10 @@ public:
     }
 
     void dispose() override {
+        if (theme_slot_ != 0) {
+            ThemeManager::onThemeChanged().disconnect(theme_slot_);
+            theme_slot_ = 0;
+        }
         if (window_) {
             if (max_slot_ != 0) window_->onMaximized().disconnect(max_slot_);
             if (focus_slot_ != 0) window_->onFocus().disconnect(focus_slot_);
@@ -104,6 +117,7 @@ public:
         return p.content ? p.content : container();
 #endif
         Window* win = window_;
+        const bool effective_dark = p.dark_mode.value_or(ThemeManager::isDark());
 
 #if !defined(__ANDROID__)
         // 1. TitleBar
@@ -112,7 +126,27 @@ public:
             TitleBarProps tbp;
             tbp.window = win;
             tbp.title = p.title;
+            tbp.leading = p.titlebar_leading;
+            tbp.title_widget = p.titlebar_title_widget;
+            tbp.trailing = p.titlebar_trailing;
             tbp.style = p.titlebar_style;
+            tbp.dark_mode = effective_dark;
+            // All CSD styles blend seamlessly into the window surface (no separate opaque header bar)
+            tbp.background_color = Colors::Transparent;
+            tbp.inactive_background_color = Colors::Transparent;
+            tbp.title_color = effective_dark ? 0xFFE6EDF3 : 0xFF0C0C0C;
+            tbp.inactive_title_color = effective_dark ? 0xFF7D8590 : 0x800C0C0C;
+            if (!effective_dark) {
+                tbp.button_fg = 0xFF3C4043;
+                tbp.button_hover_bg = 0x16000000;
+                tbp.button_hover_fg = 0xFF0C0C0C;
+            }
+            if (p.titlebar_style == TitleBarStyle::Sovereign) {
+                tbp.height = p.titlebar_height.value_or(48.0f);
+                tbp.font_size = 14.5f;
+            } else if (p.titlebar_height) {
+                tbp.height = *p.titlebar_height;
+            }
             if (p.titlebar_background_color) {
                 tbp.background_color = *p.titlebar_background_color;
             }
@@ -122,11 +156,18 @@ public:
             tb = std::make_shared<TitleBar>(tbp);
         }
 
+        float tb_height = p.titlebar_height.value_or(p.titlebar_style == TitleBarStyle::Sovereign ? 48.0f : 38.0f);
+        if (!p.titlebar_height) {
+            if (auto* custom_tb = dynamic_cast<TitleBar*>(tb.get())) {
+                tb_height = custom_tb->props.height;
+            }
+        }
+
         // Wrap TitleBar in a fixed-height container so that both TitleBar and Content
         // are SingleChildRenderObjectWidgets and preserve their exact top-to-bottom layout
         auto tb_wrapper = container(ContainerProps{
             .width = StyleValue::percent(100.0f),
-            .height = StyleValue::point(38.0f),
+            .height = StyleValue::point(tb_height),
             .child = tb,
         });
 
@@ -152,11 +193,27 @@ public:
 #endif
 
         // Visual frame styling
+        const float eff_op = std::clamp(p.window_opacity.value_or(ThemeManager::windowOpacity()), 0.0f, 1.0f);
+        Color resolved_bg = p.background_color;
+        if (eff_op <= 0.002f) {
+            resolved_bg = Colors::Transparent;
+        } else if (eff_op < 0.999f) {
+            resolved_bg = theme_colors::withAlpha(p.background_color, eff_op);
+        }
+
         float radius = is_maximized_ ? 0.0f : p.border_radius;
         std::optional<Border> frame_border = std::nullopt;
         if (!is_maximized_ && (p.border_width > 0.0f || !p.border_shader.empty() || !p.border_svg.empty())) {
             float bw = p.border_width > 0.0f ? p.border_width : 2.0f;
-            frame_border = Border(p.border_color, bw);
+            Color resolved_border = p.border_color;
+            if (p.border_color == 0x26FFFFFF) {
+                uint8_t rim_a = static_cast<uint8_t>(std::round(
+                    (effective_dark ? 24.0f : 22.0f) * std::clamp(eff_op / 0.30f, 0.0f, 1.0f)));
+                resolved_border = effective_dark
+                    ? makeColorARGB(rim_a, 255, 255, 255)
+                    : makeColorARGB(rim_a, 0, 0, 0);
+            }
+            frame_border = Border(resolved_border, bw);
         }
 
         std::string cur_border_shader = "";
@@ -170,7 +227,7 @@ public:
 
         std::string cur_border_svg = (!is_maximized_ ? p.border_svg : "");
         auto frame_body = container(ContainerProps{
-            .color = p.background_color,
+            .color = resolved_bg,
             .border_radius = BorderRadius::circular(radius),
             .border = frame_border,
             .clip_content = true,

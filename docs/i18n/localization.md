@@ -3,20 +3,23 @@
 > A complete engineering guide to the ENKI internationalization and localization subsystem. Covers declarative dictionary definitions, Unicode CLDR plural rules (including 6-form Arabic grammar), native OS locale detection, reactive language switching, and real-world C++20 code from `real_app/gallery`.
 
 - **Header Files**:
-  - `#include "enki/i18n/locale.hpp"` — `Locale`, `Locale::system()`, `Locale::isRTL()`.
+  - `#include "enki/i18n/locale.hpp"` — `Locale`, `LocaleMode`, `LocaleSource`, `detectSystemLocale()`, `Locale::system()`, `Locale::isRTL()`.
+  - `#include "enki/i18n/po_parser.hpp"` — Zero-dependency native GNU Gettext `.po` & binary `.mo` parser (`PoParser`, `PoCatalog`).
   - `#include "enki/i18n/plural_rules.hpp"` — `PluralCategory`, `PluralForms`, Unicode CLDR rules.
-  - `#include "enki/i18n/i18n.hpp"` — `I18n`, `I18nConfig`, `tr(...)`, `trPlural(...)`, `localizedText(...)`.
+  - `#include "enki/i18n/i18n.hpp"` — `I18n`, `I18nConfig`, `tr(...)`, `trContext(...)`, `trPlural(...)`, `localizedText(...)`, `i18nBuilder(...)`.
 - **Primary Classes & Structs**:
-  - `enki::Locale` — BCP-47 / POSIX parser, script/region normalization, $O(1)$ RTL detection, native OS locale discovery.
-  - `enki::I18n` — Centralized, thread-safe localization manager with fallback locale cascade.
-  - `enki::I18nConfig` — Declarative C++20 configuration struct for application dictionaries and plural catalogs.
-  - `enki::PluralForms` — Designated initializer struct supporting all 6 Unicode CLDR plural forms (`zero`, `one`, `two`, `few`, `many`, `other`).
+  - `enki::Locale` — BCP-47 / POSIX parser, script/region normalization, $O(1)$ RTL detection, live cross-platform OS locale discovery (Obsidian Shell, systemd `locale.conf`, POSIX env, Windows, macOS, Web, Android).
+  - `enki::PoParser` — Native GNU Gettext `.po` & `.mo` catalog parser (`msgctxt`, `msgid_plural`, `msgstr[0..5]`, multiline strings, escape sequences, `fuzzy` filtering).
+  - `enki::I18n` — Centralized, thread-safe localization manager with background OS locale watching (auto-wired into `App::create()` / `App::run()`).
+  - `enki::I18nBuilder` — Reactive widget (`i18nBuilder(...)`) that rebuilds its subtree automatically on live OS or manual locale changes.
 - **Primary Functions & DSL Helpers**:
-  - `enki::tr(key, args = {})` — Look up translated string with named parameter interpolation.
-  - `enki::trPlural(key, count, args = {})` — Select grammatically correct plural string based on language rules.
+  - `enki::I18n::loadPoFile(lang, path)` / `loadPoString(lang, text)` / `loadMoFile(lang, path)` / `loadDirectory(dir, domain)` / `bindTextDomain(domain, dir)` — Load GNU Gettext `.po` & `.mo` catalogs.
+  - `enki::tr(key, args = {})` — Look up translated string with `{param}` interpolation.
+  - `enki::trContext(context, key, args = {})` — Context-disambiguated lookup (`msgctxt`).
+  - `enki::trPlural(key, count, args = {})` — Select grammatically correct plural string based on CLDR / Gettext rules.
+  - `enki::i18nBuilder([](BuildContext&, const Locale& loc) { ... })` — Reactive subtree builder for live language & RTL/LTR switching.
   - `enki::localizedText(key, style = {}, args = {})` — Declarative text widget with automatic translation.
-  - `enki::I18n::setLocale(locale)` — Update active locale and notify all active UI listeners.
-  - `enki::I18n::onLocaleChanged()` — Global `Signal<const Locale&>` dispatched on locale changes.
+  - `enki::I18n::setLocale(locale)` / `setMode(LocaleMode::System)` / `textDirection()` — Control active locale and directionality.
 
 ---
 
@@ -64,7 +67,44 @@ The **ENKI Localization Subsystem** is designed from the ground up to embody the
 
 ---
 
-## 2. Core Subsystems
+## 2. GNU Gettext (`.po` / `.mo`) Catalogs & Live OS Locale Watching
+
+### Loading `.po` and `.mo` Files
+ENKI includes a native zero-dependency GNU Gettext parser (`enki/i18n/po_parser.hpp`) supporting standard `.po` text catalogs and compiled binary `.mo` catalogs (`msgctxt`, `msgid_plural`, `msgstr[0..5]`, multiline strings, and `fuzzy` entry filtering):
+
+```cpp
+// Load a directory of .po / .mo files (supports both `locales/ar.po` and `locales/ar/LC_MESSAGES/app.mo`)
+I18n::loadDirectory("locales", "my_app");
+
+// Or bind a system text domain (checks local dir + /usr/share/locale)
+I18n::bindTextDomain("calculator", "./locales");
+
+// Or load individual files / embedded strings
+I18n::loadPoFile("ar", "locales/ar.po");
+I18n::loadMoFile("fr", "/usr/share/locale/fr/LC_MESSAGES/my_app.mo");
+```
+
+### Live OS Locale Detection & Reactive `i18nBuilder(...)`
+`App::create()` automatically starts `I18n::startWatching()` and polls live locale updates on the UI thread in `App::run()` (connecting to Obsidian Shell, `~/.config/locale.conf`, POSIX `LC_ALL`/`LC_MESSAGES`/`LANGUAGE`/`LANG`, Windows User Locale, macOS Defaults, Web `navigator.language`, and Android `notifySystemLocaleChanged()`):
+
+```cpp
+WidgetPtr build(BuildContext&) override {
+    return i18nBuilder([](BuildContext&, const Locale& loc) -> WidgetPtr {
+        return column(ColumnProps{
+            .align_items = loc.isRTL() ? Align::End : Align::Start,
+            .children = {
+                text(tr("app_title"), {.font_size = 24.0f}),
+                text(trContext("menu", "File"), {.font_size = 14.0f}),
+                text(trPlural("items_count", 5), {.font_size = 14.0f}),
+            }
+        });
+    });
+}
+```
+
+---
+
+## 3. Core Subsystems
 
 ### A. The `Locale` Struct
 

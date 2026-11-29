@@ -23,6 +23,22 @@ test('test_signal',
   ),
 )
 
+# App tests
+test('test_theme',
+  executable('test_theme',
+    'app/test_theme.cpp',
+    dependencies : test_deps,
+  ),
+)
+
+# i18n tests
+test('test_i18n',
+  executable('test_i18n',
+    'i18n/test_i18n.cpp',
+    dependencies : test_deps,
+  ),
+)
+
 # Tree tests
 test('test_key',
   executable('test_key',

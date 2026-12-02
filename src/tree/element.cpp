@@ -598,11 +598,12 @@ void MultiChildRenderObjectElement::updateChildren(
     size_t old_bottom = old_count - 1;
     size_t new_bottom = new_count - 1;
 
-    while (old_bottom >= old_top && new_bottom >= new_top && old_bottom < old_count) {
+    while (old_bottom >= old_top && new_bottom >= new_top &&
+           old_bottom < old_count && new_bottom < new_count) {
         Element* old_child = children_[old_bottom].get();
         if (!old_child || !newWidgets[new_bottom]) break;
         if (!old_child->widget()->canUpdate(*newWidgets[new_bottom])) break;
-        if (old_bottom == 0) break; // Prevent underflow
+        if (old_bottom == 0 || new_bottom == 0) break; // Prevent size_t underflow
         --old_bottom;
         --new_bottom;
     }

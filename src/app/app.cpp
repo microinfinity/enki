@@ -883,7 +883,7 @@ struct App::Impl {
 
         // Helper lambdas
         float cy = hud_y + 16.0f;
-        auto txt = [&](const char* str, float x, float color, float sz, bool bold = false) {
+        auto txt = [&](const char* str, float x, Color color, float sz, bool bold = false) {
             Paint p; p.setColor(color);
             canvas.drawText(str, Point{x, cy}, p, sz, nullptr, bold);
         };

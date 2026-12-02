@@ -1,17 +1,19 @@
 /// @file image.cpp
-/// @brief Image implementation using Skia.
+/// @brief Image implementation using Nisaba.
 
 #include "enki/rendering/image.hpp"
 #include "enki/core/string_utils.hpp"
-#include <include/core/SkImage.h>
-#include <include/core/SkData.h>
-#include <include/core/SkStream.h>
-#include <include/core/SkPixmap.h>
+
+#include <nisaba/canvas/pixmap.hpp>
+#include <nisaba/image/image_io.hpp>
+
+#include <cstring>
+#include <span>
 
 namespace enki {
 
 struct Image::Impl {
-    sk_sp<SkImage> image;
+    nisaba::Pixmap pixmap;
 };
 
 Image::Image() : impl_(std::make_unique<Impl>()) {}
@@ -19,57 +21,60 @@ Image::~Image() = default;
 
 Result<std::shared_ptr<Image>> Image::loadFromFile(std::string_view path) {
     std::string resolved = resolveAssetPath(path);
-    auto data = SkData::MakeFromFileName(resolved.c_str());
-    if (!data) {
+    auto decoded = nisaba::image::load_image_file(resolved);
+    if (!decoded) {
         return Result<std::shared_ptr<Image>>::err(
-            ErrorCode::IOError, "Failed to read image file: " + std::string(path));
-    }
-
-    auto sk_img = SkImage::MakeFromEncoded(data);
-    if (!sk_img) {
-        return Result<std::shared_ptr<Image>>::err(
-            ErrorCode::RenderingError, "Failed to decode image: " + std::string(path));
+            ErrorCode::IOError, "Failed to load image file: " + std::string(path));
     }
 
     auto img = std::shared_ptr<Image>(new Image());
-    img->impl_->image = std::move(sk_img);
+    img->impl_->pixmap = std::move(*decoded);
     return Result<std::shared_ptr<Image>>::ok(img);
 }
 
 Result<std::shared_ptr<Image>> Image::loadFromMemory(const std::vector<uint8_t>& data) {
-    auto sk_data = SkData::MakeWithCopy(data.data(), data.size());
-    auto sk_img = SkImage::MakeFromEncoded(sk_data);
-    
-    if (!sk_img) {
+    auto decoded = nisaba::image::load_image_from_memory(
+        std::span<const uint8_t>(data.data(), data.size()));
+    if (!decoded) {
         return Result<std::shared_ptr<Image>>::err(
             ErrorCode::RenderingError, "Failed to decode image from memory");
     }
 
     auto img = std::shared_ptr<Image>(new Image());
-    img->impl_->image = std::move(sk_img);
+    img->impl_->pixmap = std::move(*decoded);
     return Result<std::shared_ptr<Image>>::ok(img);
 }
 
 std::shared_ptr<Image> Image::createFromPixels(const uint8_t* rgba, int width, int height, size_t rowBytes) {
     if (!rgba || width <= 0 || height <= 0) return nullptr;
-    if (rowBytes == 0) rowBytes = static_cast<size_t>(width) * 4;
+    const size_t tight_row = static_cast<size_t>(width) * 4;
+    if (rowBytes == 0) rowBytes = tight_row;
 
-    SkImageInfo info = SkImageInfo::Make(width, height, kRGBA_8888_SkColorType, kPremul_SkAlphaType);
-    SkPixmap pixmap(info, rgba, rowBytes);
-    auto sk_img = SkImage::MakeRasterCopy(pixmap);
-    if (!sk_img) return nullptr;
+    auto pm = nisaba::Pixmap::create(
+        static_cast<uint32_t>(width),
+        static_cast<uint32_t>(height),
+        nisaba::PixelFormat::RGBA8888
+    );
+    if (!pm) return nullptr;
+
+    uint8_t* dst = pm->data_mut();
+    for (int y = 0; y < height; ++y) {
+        std::memcpy(dst + static_cast<size_t>(y) * tight_row,
+                    rgba + static_cast<size_t>(y) * rowBytes,
+                    tight_row);
+    }
 
     auto img = std::shared_ptr<Image>(new Image());
-    img->impl_->image = std::move(sk_img);
+    img->impl_->pixmap = std::move(*pm);
     return img;
 }
 
 int Image::getWidth() const {
-    return impl_->image ? impl_->image->width() : 0;
+    return impl_ ? static_cast<int>(impl_->pixmap.width()) : 0;
 }
 
 int Image::getHeight() const {
-    return impl_->image ? impl_->image->height() : 0;
+    return impl_ ? static_cast<int>(impl_->pixmap.height()) : 0;
 }
 
 Size Image::getSize() const {
@@ -77,7 +82,9 @@ Size Image::getSize() const {
 }
 
 void* Image::getNativeHandle() const {
-    return impl_->image.get();
+    return impl_ && impl_->pixmap.width() > 0 && impl_->pixmap.height() > 0
+        ? &impl_->pixmap
+        : nullptr;
 }
 
 }  // namespace enki

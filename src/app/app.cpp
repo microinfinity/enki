@@ -8,15 +8,12 @@
 #include "enki/tree/element.hpp"
 #include "enki/tree/render_object.hpp"
 #include "enki/rendering/canvas.hpp"
+#include "../rendering/nisaba_interop.hpp"
 
-// Skia GPU
-#include <include/core/SkCanvas.h>
-#include <include/core/SkSurface.h>
-#include <include/core/SkColorSpace.h>
-#include <include/gpu/GrDirectContext.h>
-#include <include/gpu/GrBackendSurface.h>
-#include <include/gpu/gl/GrGLInterface.h>
-#include <include/gpu/gl/GrGLAssembleInterface.h>
+// Nisaba GPU
+#include <nisaba/gpu/gpu_canvas.hpp>
+#include <nisaba/gpu/gpu_device.hpp>
+#include <nisaba/gpu/gpu_surface.hpp>
 
 #if defined(__ANDROID__)
 #include <dlfcn.h>
@@ -56,7 +53,7 @@ extern "C" void* emscripten_GetProcAddress(const char* name);
 namespace enki {
 
 // Forward declaration of internal canvas factory
-std::unique_ptr<Canvas> createCanvasWrapper(void* sk_canvas);
+std::unique_ptr<Canvas> createCanvasWrapper(void* nisaba_icanvas);
 
 // ════════════════════════════════════════════════════════════════
 // App::Impl — internal state
@@ -70,16 +67,17 @@ struct App::Impl {
     std::unique_ptr<Platform> platform;
     std::unique_ptr<Window>   window;
 
-    // Skia GPU context
-    sk_sp<GrDirectContext> gr_context;
+    // Nisaba GPU device
+    std::shared_ptr<nisaba::gpu::GpuDevice> gpu_device;
 
     // Widget tree
     WidgetPtr                   root_widget;
     std::unique_ptr<BuildOwner> build_owner;
     std::unique_ptr<Element>    root_element;
 
-    // Skia Surface Cache
-    sk_sp<SkSurface> cached_surface;
+    // Nisaba Surface & Canvas Cache
+    std::shared_ptr<nisaba::gpu::GpuSurface> cached_surface;
+    std::unique_ptr<nisaba::gpu::GpuCanvas>  cached_gpu_canvas;
     int cached_w = 0;
     int cached_h = 0;
 
@@ -88,15 +86,12 @@ struct App::Impl {
     bool force_repaint  = false;
 
     void invalidateSurface() {
-        cached_surface.reset();
         cached_canvas.reset();
-        cached_sk_canvas_ptr = nullptr;
+        cached_gpu_canvas.reset();
+        cached_surface.reset();
         cached_w = 0;
         cached_h = 0;
         force_repaint = true;
-        if (gr_context) {
-            gr_context->resetContext();
-        }
         if (root_element) {
             if (auto* root_ro = root_element->findRenderObject()) {
                 root_ro->markNeedsLayout();
@@ -116,8 +111,8 @@ struct App::Impl {
             if (window) {
                 window->makeCurrent();
             }
-            if (gr_context) {
-                gr_context->resetContext();
+            if (cached_gpu_canvas) {
+                cached_gpu_canvas->reset_state();
             }
         }
     }
@@ -151,9 +146,8 @@ struct App::Impl {
     static constexpr size_t kFrameWindow = 120;
     std::deque<double>      frame_times_window;
 
-    // Cached canvas wrapper — recreated only when SkCanvas pointer changes
+    // Cached canvas wrapper
     std::unique_ptr<Canvas> cached_canvas;
-    SkCanvas*               cached_sk_canvas_ptr = nullptr;
 
     // ── Initialization ──────────────────────────────────────────
 
@@ -203,14 +197,20 @@ struct App::Impl {
             invalidateSurface();
         });
         window->onSurfaceDestroyed().connect([this]() {
-            cached_surface.reset();
             cached_canvas.reset();
-            cached_sk_canvas_ptr = nullptr;
+            cached_gpu_canvas.reset();
+            cached_surface.reset();
             cached_w = 0;
             cached_h = 0;
         });
         window->onResize().connect([this](int, int) {
-            invalidateSurface();
+            force_repaint = true;
+            if (root_element) {
+                if (auto* root_ro = root_element->findRenderObject()) {
+                    root_ro->markNeedsLayout();
+                    root_ro->markNeedsPaint();
+                }
+            }
         });
         window->onFocus().connect([this](bool focused) {
             if (focused) {
@@ -243,8 +243,8 @@ struct App::Impl {
                 if (window) {
                     window->makeCurrent();
                 }
-                if (gr_context) {
-                    gr_context->resetContext();
+                if (cached_gpu_canvas) {
+                    cached_gpu_canvas->reset_state();
                 }
             }
 
@@ -341,120 +341,19 @@ struct App::Impl {
         return true;
     }
 
-    bool initSkia() {
+    bool initGpu() {
         window->makeCurrent();
 
+        gpu_device = nisaba::gpu::GpuDevice::create(nisaba::gpu::GpuBackendType::OpenGL);
+        if (!gpu_device || !gpu_device->is_valid()) {
 #if defined(__ANDROID__)
-        sk_sp<const GrGLInterface> gl_interface = GrGLMakeNativeInterface();
-        if (!gl_interface) {
-            __android_log_print(ANDROID_LOG_WARN, "enki", "GrGLMakeNativeInterface() returned null, trying EGL proc loader");
-            gl_interface = GrGLMakeAssembledGLESInterface(
-                nullptr,
-                [](void*, const char* name) -> GrGLFuncPtr {
-                    return reinterpret_cast<GrGLFuncPtr>(eglGetProcAddress(name));
-                }
-            );
-        }
-        if (!gl_interface) {
-            __android_log_print(ANDROID_LOG_ERROR, "enki", "Failed to create Skia GL Interface on Android");
-            return false;
-        }
-
-        gr_context = GrDirectContext::MakeGL(gl_interface);
-        if (!gr_context) {
-            __android_log_print(ANDROID_LOG_ERROR, "enki", "GrDirectContext::MakeGL failed on Android");
-            return false;
-        }
-        __android_log_print(ANDROID_LOG_DEBUG, "enki", "GrDirectContext::MakeGL initialized successfully on Android!");
-        return true;
-#elif defined(_WIN32)
-        sk_sp<const GrGLInterface> gl_interface = GrGLMakeNativeInterface();
-        if (!gl_interface) {
-            std::cerr << "[ENKI] Failed to create Skia Native GL Interface on Windows\n";
-            return false;
-        }
-
-        gr_context = GrDirectContext::MakeGL(gl_interface);
-        if (!gr_context) {
-            std::cerr << "[ENKI] GrDirectContext::MakeGL failed on Windows\n";
-            return false;
-        }
-
-        return true;
-#elif defined(__EMSCRIPTEN__)
-        sk_sp<const GrGLInterface> gl_interface = GrGLMakeNativeInterface();
-        if (!gl_interface) {
-            gl_interface = GrGLMakeAssembledGLESInterface(
-                nullptr,
-                [](void*, const char* name) -> GrGLFuncPtr {
-                    return reinterpret_cast<GrGLFuncPtr>(emscripten_GetProcAddress(name));
-                }
-            );
-        }
-        if (!gl_interface) {
-            std::cerr << "[ENKI] Failed to create Skia WebGL Interface on WebAssembly\n";
-            return false;
-        }
-
-        gr_context = GrDirectContext::MakeGL(gl_interface);
-        if (!gr_context) {
-            std::cerr << "[ENKI] GrDirectContext::MakeGL failed on WebAssembly\n";
-            return false;
-        }
-        return true;
+            __android_log_print(ANDROID_LOG_ERROR, "enki", "Nisaba GpuDevice::create(OpenGL) failed on Android");
 #else
-        // Strategy 1: Make assembled interface from loaded OpenGL libraries
-        void* libgl = nullptr;
-        if (!libgl) libgl = dlopen("libGL.so.1", RTLD_LAZY | RTLD_LOCAL);
-        if (!libgl) libgl = dlopen("libGL.so", RTLD_LAZY | RTLD_LOCAL);
-        if (!libgl) libgl = dlopen("libGLESv2.so.2", RTLD_LAZY | RTLD_LOCAL);
-        if (!libgl) libgl = dlopen("libGLESv2.so", RTLD_LAZY | RTLD_LOCAL);
-
-        sk_sp<const GrGLInterface> gl_interface = nullptr;
-
-        if (libgl) {
-            auto proc_loader = [libgl](const char* name) -> GrGLFuncPtr {
-                void* sym = dlsym(libgl, name);
-                if (!sym) {
-                    typedef void* (*GLXGetProcAddressProc)(const char*);
-                    static auto glXGetProcAddress = (GLXGetProcAddressProc)dlsym(libgl, "glXGetProcAddressARB");
-                    if (glXGetProcAddress) sym = glXGetProcAddress(name);
-                }
-                if (!sym) {
-                    typedef void* (*EGLGetProcAddressProc)(const char*);
-                    static auto eglGetProcAddress = (EGLGetProcAddressProc)dlsym(RTLD_DEFAULT, "eglGetProcAddress");
-                    if (eglGetProcAddress) sym = eglGetProcAddress(name);
-                }
-                return reinterpret_cast<GrGLFuncPtr>(sym);
-            };
-
-            gl_interface = GrGLMakeAssembledInterface(
-                &proc_loader,
-                [](void* ctx, const char* name) -> GrGLFuncPtr {
-                    auto* loader = static_cast<decltype(proc_loader)*>(ctx);
-                    return (*loader)(name);
-                }
-            );
-        }
-
-        // Strategy 2: Fallback to Skia Native Interface
-        if (!gl_interface) {
-            gl_interface = GrGLMakeNativeInterface();
-        }
-
-        if (!gl_interface) {
-            std::cerr << "[ENKI] Failed to create any Skia GL Interface\n";
-            return false;
-        }
-
-        gr_context = GrDirectContext::MakeGL(gl_interface);
-        if (!gr_context) {
-            std::cerr << "[ENKI] GrDirectContext::MakeGL failed\n";
-            return false;
-        }
-
-        return true;
+            std::cerr << "[ENKI] Failed to initialize Nisaba OpenGL GpuDevice\n";
 #endif
+            return false;
+        }
+        return true;
     }
 
     bool initWidgetTree() {
@@ -643,61 +542,62 @@ struct App::Impl {
         auto s = window->getDrawableSize();
         if (s.width <= 0 || s.height <= 0) return false;
 
-        // Ensure current window context is active before doing any GL/Skia work
+        // Ensure current window context is active before doing any GL/Nisaba work
         window->makeCurrent();
 
         int w = static_cast<int>(s.width);
         int h = static_cast<int>(s.height);
 
-        // ── Recreate surface on resize or invalidation ──────────
+        // ── Resize in-place (zero-cost) or create surface on first frame / invalidation ──
         bool surface_resized = false;
-        if (!cached_surface || cached_w != w || cached_h != h) {
-            if (gr_context) {
-                gr_context->resetContext();
+        if (!cached_surface || !cached_gpu_canvas || !cached_canvas) {
+            cached_canvas.reset();
+            cached_gpu_canvas.reset();
+            cached_surface = nisaba::gpu::GpuSurface::from_screen(
+                gpu_device,
+                static_cast<uint32_t>(w),
+                static_cast<uint32_t>(h),
+                0
+            );
+            if (cached_surface) {
+                cached_gpu_canvas = std::make_unique<nisaba::gpu::GpuCanvas>(cached_surface);
+                cached_canvas = createCanvasWrapper(static_cast<nisaba::ICanvas*>(cached_gpu_canvas.get()));
             }
-
-            GrGLFramebufferInfo fbInfo;
-            fbInfo.fFBOID  = 0;
-            fbInfo.fFormat = 0x8058; // GL_RGBA8
-
-            GrBackendRenderTarget backendRT(w, h, 0, 8, fbInfo);
-
-            cached_surface = SkSurface::MakeFromBackendRenderTarget(
-                gr_context.get(), backendRT,
-                kBottomLeft_GrSurfaceOrigin,
-                kRGBA_8888_SkColorType,
-                nullptr, nullptr);
-
             cached_w = w;
             cached_h = h;
             surface_resized = true;
-
-            // Invalidate canvas cache when surface changes
-            cached_sk_canvas_ptr = nullptr;
-            cached_canvas.reset();
-
-            // Force full relayout + repaint on resize
-            if (root_element) {
-                if (auto* root_ro = root_element->findRenderObject()) {
-                    root_ro->markNeedsLayout();
-                    root_ro->markNeedsPaint();
+        } else if (cached_w != w || cached_h != h) {
+            if (!cached_gpu_canvas->resize(static_cast<uint32_t>(w), static_cast<uint32_t>(h))) {
+                cached_canvas.reset();
+                cached_gpu_canvas.reset();
+                cached_surface = nisaba::gpu::GpuSurface::from_screen(
+                    gpu_device,
+                    static_cast<uint32_t>(w),
+                    static_cast<uint32_t>(h),
+                    0
+                );
+                if (cached_surface) {
+                    cached_gpu_canvas = std::make_unique<nisaba::gpu::GpuCanvas>(cached_surface);
+                    cached_canvas = createCanvasWrapper(static_cast<nisaba::ICanvas*>(cached_gpu_canvas.get()));
                 }
+            }
+            cached_w = w;
+            cached_h = h;
+            surface_resized = true;
+        }
+
+        if (surface_resized && root_element) {
+            if (auto* root_ro = root_element->findRenderObject()) {
+                root_ro->markNeedsLayout();
+                root_ro->markNeedsPaint();
             }
         }
 
-        if (!cached_surface) {
+        if (!cached_surface || !cached_gpu_canvas || !cached_canvas) {
 #if defined(__ANDROID__)
             __android_log_print(ANDROID_LOG_ERROR, "enki", "renderFrame: cached_surface is NULL!");
 #endif
             return false;
-        }
-
-        SkCanvas* sk_canvas = cached_surface->getCanvas();
-
-        // ── Rebuild canvas wrapper only when pointer changes ────
-        if (sk_canvas != cached_sk_canvas_ptr) {
-            cached_canvas         = createCanvasWrapper(sk_canvas);
-            cached_sk_canvas_ptr  = sk_canvas;
         }
 
         // ── Phase 0: Capture pre-build tree state ───────────────
@@ -763,13 +663,11 @@ struct App::Impl {
 #else
             const Color cc = config.clear_color;
 #endif
-            sk_canvas->clear(SkColorSetARGB(
-                (cc >> 24) & 0xFF, (cc >> 16) & 0xFF,
-                (cc >>  8) & 0xFF, (cc >>  0) & 0xFF));
+            cached_gpu_canvas->clear(detail::toNisabaColor(cc));
 
-            sk_canvas->save();
+            cached_gpu_canvas->save();
             if (std::abs(dpi - 1.0f) > 0.001f) {
-                sk_canvas->scale(dpi, dpi);
+                cached_gpu_canvas->scale(dpi, dpi);
             }
 
             PaintContext pctx{*cached_canvas, Point{0, 0},
@@ -786,11 +684,11 @@ struct App::Impl {
                 drawPerformanceOverlay(*cached_canvas, Size{logical_w, logical_h});
             }
 
-            sk_canvas->restore();
+            cached_gpu_canvas->restore();
 
             // ── Phase 5: GPU flush ───────────────────────────────
             auto gpu_start = Clock::now();
-            gr_context->flush();
+            cached_gpu_canvas->flush();
             auto gpu_end = Clock::now();
             gpu_flush_ms = std::chrono::duration<double, std::milli>(gpu_end - gpu_start).count();
 
@@ -883,7 +781,7 @@ struct App::Impl {
 
         // Helper lambdas
         float cy = hud_y + 16.0f;
-        auto txt = [&](const char* str, float x, float color, float sz, bool bold = false) {
+        auto txt = [&](const char* str, float x, Color color, float sz, bool bold = false) {
             Paint p; p.setColor(color);
             canvas.drawText(str, Point{x, cy}, p, sz, nullptr, bold);
         };
@@ -939,7 +837,7 @@ struct App::Impl {
         nextLine();
 
         // Paint
-        std::snprintf(buf, sizeof(buf), "Paint   (Skia draw calls):   %.3f ms",
+        std::snprintf(buf, sizeof(buf), "Paint   (Nisaba draw calls): %.3f ms",
                       stats.paint_time_ms);
         uint32_t paint_col = (stats.paint_time_ms > 6.0) ? 0xFFFB923C : 0xFFCBD5E1;
         txt(buf, hud_x + 14.0f, paint_col, FONT_SM);
@@ -959,7 +857,7 @@ struct App::Impl {
         txt("GPU", hud_x + 10.0f, 0xFFA78BFA, FONT_MD, true);
         nextLine(13.0f);
 
-        std::snprintf(buf, sizeof(buf), "Raster  (Skia flush):        %.3f ms",
+        std::snprintf(buf, sizeof(buf), "Raster  (Nisaba flush):      %.3f ms",
                       stats.gpu_render_ms);
         uint32_t gpu_col = (stats.gpu_render_ms > 6.0) ? 0xFFFB923C : 0xFFCBD5E1;
         txt(buf, hud_x + 14.0f, gpu_col, FONT_SM);
@@ -1058,7 +956,7 @@ struct App::Impl {
 
             host->rebuild();
             host->layout();
-            host->paint(gr_context.get(), 0x00000000);
+            host->paint(gpu_device, 0x00000000);
             host->swapBuffers();
             secondary_rendered = true;
         }
@@ -1066,8 +964,8 @@ struct App::Impl {
         // Restore main window context after rendering secondary surfaces
         if (!surfaces.empty() && window) {
             window->makeCurrent();
-            if (gr_context) {
-                gr_context->resetContext();
+            if (cached_gpu_canvas) {
+                cached_gpu_canvas->reset_state();
             }
         }
 
@@ -1185,8 +1083,8 @@ void App::removeSurface(SurfaceHost* host) {
     if (impl_->window) {
         impl_->window->makeCurrent();
     }
-    if (impl_->gr_context) {
-        impl_->gr_context->resetContext();
+    if (impl_->cached_gpu_canvas) {
+        impl_->cached_gpu_canvas->reset_state();
     }
 }
 
@@ -1226,11 +1124,11 @@ Result<std::unique_ptr<App>> App::create(WidgetPtr root_widget, AppConfig config
 #endif
         return Result<std::unique_ptr<App>>::err(ErrorCode::WindowError,   "Failed to create Native Window");
     }
-    if (!impl.initSkia()) {
+    if (!impl.initGpu()) {
 #if defined(__ANDROID__)
-        __android_log_print(ANDROID_LOG_ERROR, "enki", "App::create: initSkia() failed");
+        __android_log_print(ANDROID_LOG_ERROR, "enki", "App::create: initGpu() failed");
 #endif
-        return Result<std::unique_ptr<App>>::err(ErrorCode::RenderingError, "Failed to initialize Skia GPU context");
+        return Result<std::unique_ptr<App>>::err(ErrorCode::RenderingError, "Failed to initialize Nisaba GPU context");
     }
     if (!impl.initWidgetTree()) {
 #if defined(__ANDROID__)

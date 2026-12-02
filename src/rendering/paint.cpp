@@ -1,40 +1,72 @@
 /// @file paint.cpp
-/// @brief Paint, Gradient, and ImageFilter implementation using Skia.
+/// @brief Paint, Gradient, ImageFilter, and ColorFilter implementation using Nisaba.
 
 #include "enki/rendering/paint.hpp"
-#include <include/core/SkShader.h>
-#include <include/core/SkColorFilter.h>
-#include <include/effects/SkGradientShader.h>
-#include <include/effects/SkImageFilters.h>
-#include <vector>
-#include <unordered_map>
+#include "nisaba_interop.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
 #include <cstdint>
+#include <unordered_map>
+#include <vector>
 
 namespace enki {
 
-class SkiaShaderWrapper : public Shader {
+namespace {
+
+class NisabaShaderWrapper : public Shader {
 public:
-    explicit SkiaShaderWrapper(sk_sp<SkShader> shader) : shader_(std::move(shader)) {}
-    void* getNativeHandle() const override { return shader_.get(); }
+    explicit NisabaShaderWrapper(nisaba::Shader shader) {
+        handle_.is_custom = false;
+        handle_.shader = std::move(shader);
+    }
+    void* getNativeHandle() const override { return const_cast<detail::NisabaShaderHandle*>(&handle_); }
 private:
-    sk_sp<SkShader> shader_;
+    detail::NisabaShaderHandle handle_;
 };
 
-class SkiaImageFilterWrapper : public ImageFilter {
+class NisabaImageFilterWrapper : public ImageFilter {
 public:
-    explicit SkiaImageFilterWrapper(sk_sp<SkImageFilter> filter) : filter_(std::move(filter)) {}
-    void* getNativeHandle() const override { return filter_.get(); }
+    NisabaImageFilterWrapper(nisaba::effects::ImageFilter filter, float blur_sigma = 0.0f) {
+        handle_.filter = std::move(filter);
+        handle_.blur_sigma = blur_sigma;
+    }
+    void* getNativeHandle() const override { return const_cast<detail::NisabaImageFilterHandle*>(&handle_); }
 private:
-    sk_sp<SkImageFilter> filter_;
+    detail::NisabaImageFilterHandle handle_;
 };
 
-class SkiaColorFilterWrapper : public ColorFilter {
+class NisabaColorFilterWrapper : public ColorFilter {
 public:
-    explicit SkiaColorFilterWrapper(sk_sp<SkColorFilter> filter) : filter_(std::move(filter)) {}
-    void* getNativeHandle() const override { return filter_.get(); }
+    explicit NisabaColorFilterWrapper(nisaba::effects::ColorEffect effect) {
+        handle_.effect = std::move(effect);
+    }
+    void* getNativeHandle() const override { return const_cast<detail::NisabaColorFilterHandle*>(&handle_); }
 private:
-    sk_sp<SkColorFilter> filter_;
+    detail::NisabaColorFilterHandle handle_;
 };
+
+std::vector<nisaba::GradientStop> buildStops(
+    const std::vector<Color>& colors,
+    const std::vector<float>& stops
+) {
+    std::vector<nisaba::GradientStop> out;
+    out.reserve(colors.size());
+    const size_t n = colors.size();
+    for (size_t i = 0; i < n; ++i) {
+        float pos = 0.0f;
+        if (stops.size() == n) {
+            pos = stops[i];
+        } else if (n > 1) {
+            pos = static_cast<float>(i) / static_cast<float>(n - 1);
+        }
+        out.push_back(nisaba::GradientStop::create(pos, detail::toNisabaColor(colors[i])));
+    }
+    return out;
+}
+
+} // namespace
 
 Paint::Paint() = default;
 
@@ -49,22 +81,19 @@ std::shared_ptr<Shader> Gradient::linear(
     const std::vector<float>& stops
 ) {
     if (colors.empty()) return nullptr;
-
-    SkPoint pts[2] = {
-        SkPoint::Make(start.x, start.y),
-        SkPoint::Make(end.x, end.y)
-    };
-
-    const float* pos_ptr = stops.empty() ? nullptr : stops.data();
-
-    auto sk_shader = SkGradientShader::MakeLinear(
-        pts,
-        reinterpret_cast<const SkColor*>(colors.data()),
-        pos_ptr,
-        static_cast<int>(colors.size()),
-        SkTileMode::kClamp
+    auto nb_stops = buildStops(colors, stops);
+    auto grad = nisaba::LinearGradient::create(
+        nisaba::Point::from_xy(start.x, start.y),
+        nisaba::Point::from_xy(end.x, end.y),
+        std::move(nb_stops),
+        nisaba::SpreadMode::Pad
     );
-    return std::make_shared<SkiaShaderWrapper>(std::move(sk_shader));
+    if (!grad) {
+        return std::make_shared<NisabaShaderWrapper>(
+            nisaba::Shader::from_color(detail::toNisabaColor(colors.front()))
+        );
+    }
+    return std::make_shared<NisabaShaderWrapper>(nisaba::Shader(std::move(*grad)));
 }
 
 std::shared_ptr<Shader> Gradient::radial(
@@ -74,19 +103,19 @@ std::shared_ptr<Shader> Gradient::radial(
     const std::vector<float>& stops
 ) {
     if (colors.empty() || radius <= 0.0f) return nullptr;
-
-    SkPoint c = SkPoint::Make(center.x, center.y);
-    const float* pos_ptr = stops.empty() ? nullptr : stops.data();
-
-    auto sk_shader = SkGradientShader::MakeRadial(
-        c,
+    auto nb_stops = buildStops(colors, stops);
+    auto grad = nisaba::RadialGradient::create(
+        nisaba::Point::from_xy(center.x, center.y),
         radius,
-        reinterpret_cast<const SkColor*>(colors.data()),
-        pos_ptr,
-        static_cast<int>(colors.size()),
-        SkTileMode::kClamp
+        std::move(nb_stops),
+        nisaba::SpreadMode::Pad
     );
-    return std::make_shared<SkiaShaderWrapper>(std::move(sk_shader));
+    if (!grad) {
+        return std::make_shared<NisabaShaderWrapper>(
+            nisaba::Shader::from_color(detail::toNisabaColor(colors.front()))
+        );
+    }
+    return std::make_shared<NisabaShaderWrapper>(nisaba::Shader(std::move(*grad)));
 }
 
 std::shared_ptr<Shader> Gradient::sweep(
@@ -95,16 +124,20 @@ std::shared_ptr<Shader> Gradient::sweep(
     const std::vector<float>& stops
 ) {
     if (colors.empty()) return nullptr;
-
-    const float* pos_ptr = stops.empty() ? nullptr : stops.data();
-
-    auto sk_shader = SkGradientShader::MakeSweep(
-        center.x, center.y,
-        reinterpret_cast<const SkColor*>(colors.data()),
-        pos_ptr,
-        static_cast<int>(colors.size())
+    auto nb_stops = buildStops(colors, stops);
+    auto grad = nisaba::SweepGradient::create(
+        nisaba::Point::from_xy(center.x, center.y),
+        0.0f,
+        360.0f,
+        std::move(nb_stops),
+        nisaba::SpreadMode::Pad
     );
-    return std::make_shared<SkiaShaderWrapper>(std::move(sk_shader));
+    if (!grad) {
+        return std::make_shared<NisabaShaderWrapper>(
+            nisaba::Shader::from_color(detail::toNisabaColor(colors.front()))
+        );
+    }
+    return std::make_shared<NisabaShaderWrapper>(nisaba::Shader(std::move(*grad)));
 }
 
 std::shared_ptr<ImageFilter> ImageFilter::blur(float sigmaX, float sigmaY) {
@@ -125,21 +158,36 @@ std::shared_ptr<ImageFilter> ImageFilter::blur(float sigmaX, float sigmaY) {
         return it->second;
     }
 
-    auto filter = SkImageFilters::Blur(sigmaX, sigmaY, nullptr);
-    auto res = std::make_shared<SkiaImageFilterWrapper>(std::move(filter));
+    auto filter = nisaba::effects::ImageFilter::blur(sigmaX, sigmaY);
+    auto res = std::make_shared<NisabaImageFilterWrapper>(std::move(filter), std::max(sigmaX, sigmaY));
     s_blur_cache[key] = res;
     return res;
 }
 
 std::shared_ptr<ColorFilter> ColorFilter::mode(Color color, BlendMode mode) {
-    auto filter = SkColorFilters::Blend(static_cast<SkColor>(color), static_cast<SkBlendMode>(mode));
-    return std::make_shared<SkiaColorFilterWrapper>(std::move(filter));
+    auto eff = nisaba::effects::ColorEffect::mode(
+        detail::toNisabaColor(color),
+        detail::toNisabaBlendMode(mode)
+    );
+    return std::make_shared<NisabaColorFilterWrapper>(std::move(eff));
 }
 
 std::shared_ptr<ColorFilter> ColorFilter::matrix(const float matrix[20]) {
     if (!matrix) return nullptr;
-    auto filter = SkColorFilters::Matrix(matrix);
-    return std::make_shared<SkiaColorFilterWrapper>(std::move(filter));
+    std::array<float, 20> arr{};
+    for (int i = 0; i < 20; ++i) {
+        arr[i] = matrix[i];
+    }
+    // Preserve compatibility with Skia-style 0..255 translation offsets in column 4.
+    if (std::abs(arr[4]) > 1.0f || std::abs(arr[9]) > 1.0f ||
+        std::abs(arr[14]) > 1.0f || std::abs(arr[19]) > 1.0f) {
+        arr[4] /= 255.0f;
+        arr[9] /= 255.0f;
+        arr[14] /= 255.0f;
+        arr[19] /= 255.0f;
+    }
+    auto eff = nisaba::effects::ColorEffect::from_matrix(nisaba::effects::ColorMatrix(arr));
+    return std::make_shared<NisabaColorFilterWrapper>(std::move(eff));
 }
 
 std::shared_ptr<ColorFilter> ColorFilter::matrix(const std::vector<float>& matrix) {
@@ -148,33 +196,15 @@ std::shared_ptr<ColorFilter> ColorFilter::matrix(const std::vector<float>& matri
 }
 
 std::shared_ptr<ColorFilter> ColorFilter::grayscale() {
-    const float m[20] = {
-        0.2126f, 0.7152f, 0.0722f, 0.0f, 0.0f,
-        0.2126f, 0.7152f, 0.0722f, 0.0f, 0.0f,
-        0.2126f, 0.7152f, 0.0722f, 0.0f, 0.0f,
-        0.0f,    0.0f,    0.0f,    1.0f, 0.0f
-    };
-    return ColorFilter::matrix(m);
+    return std::make_shared<NisabaColorFilterWrapper>(nisaba::effects::ColorEffect::grayscale());
 }
 
 std::shared_ptr<ColorFilter> ColorFilter::sepia() {
-    const float m[20] = {
-        0.393f, 0.769f, 0.189f, 0.0f, 0.0f,
-        0.349f, 0.686f, 0.168f, 0.0f, 0.0f,
-        0.272f, 0.534f, 0.131f, 0.0f, 0.0f,
-        0.0f,   0.0f,   0.0f,   1.0f, 0.0f
-    };
-    return ColorFilter::matrix(m);
+    return std::make_shared<NisabaColorFilterWrapper>(nisaba::effects::ColorEffect::sepia());
 }
 
 std::shared_ptr<ColorFilter> ColorFilter::invert() {
-    const float m[20] = {
-        -1.0f,  0.0f,  0.0f, 0.0f, 255.0f,
-         0.0f, -1.0f,  0.0f, 0.0f, 255.0f,
-         0.0f,  0.0f, -1.0f, 0.0f, 255.0f,
-         0.0f,  0.0f,  0.0f, 1.0f, 0.0f
-    };
-    return ColorFilter::matrix(m);
+    return std::make_shared<NisabaColorFilterWrapper>(nisaba::effects::ColorEffect::invert());
 }
 
 std::shared_ptr<ColorFilter> ColorFilter::tint(Color color, float strength) {
@@ -183,13 +213,11 @@ std::shared_ptr<ColorFilter> ColorFilter::tint(Color color, float strength) {
 }
 
 std::shared_ptr<ColorFilter> ColorFilter::linearToSrgbGamma() {
-    auto filter = SkColorFilters::LinearToSRGBGamma();
-    return std::make_shared<SkiaColorFilterWrapper>(std::move(filter));
+    return std::make_shared<NisabaColorFilterWrapper>(nisaba::effects::ColorEffect::linear_to_srgb());
 }
 
 std::shared_ptr<ColorFilter> ColorFilter::srgbToLinearGamma() {
-    auto filter = SkColorFilters::SRGBToLinearGamma();
-    return std::make_shared<SkiaColorFilterWrapper>(std::move(filter));
+    return std::make_shared<NisabaColorFilterWrapper>(nisaba::effects::ColorEffect::srgb_to_linear());
 }
 
 } // namespace enki

@@ -10,12 +10,15 @@
 #include "enki/tree/render_object.hpp"
 #include "enki/rendering/canvas.hpp"
 
-#include <include/core/SkSurface.h>
-#include <include/gpu/GrDirectContext.h>
-
 #include <memory>
 #include <vector>
 #include <unordered_set>
+
+namespace nisaba::gpu {
+class GpuDevice;
+class GpuSurface;
+class GpuCanvas;
+} // namespace nisaba::gpu
 
 namespace enki {
 
@@ -42,8 +45,8 @@ public:
     /// Perform layout on the render tree for this surface
     void layout();
 
-    /// Paint the render tree into the Skia surface
-    void paint(GrDirectContext* gr_ctx, Color clear_color = 0x00000000);
+    /// Paint the render tree into the Nisaba GPU surface
+    void paint(const std::shared_ptr<nisaba::gpu::GpuDevice>& gpu_dev, Color clear_color = 0x00000000);
 
     /// Present the rendered frame to the compositor
     void swapBuffers();
@@ -79,7 +82,7 @@ public:
 
 private:
     void initTree(WidgetPtr root);
-    void recreateSkSurface(GrDirectContext* gr_ctx, int w, int h);
+    void recreateGpuSurface(const std::shared_ptr<nisaba::gpu::GpuDevice>& gpu_dev, int w, int h);
 
     std::unique_ptr<Window>       window_;
     std::unique_ptr<LayerSurface> layer_surface_;
@@ -88,7 +91,8 @@ private:
     std::unique_ptr<BuildOwner> build_owner_;
     std::unique_ptr<Element>    root_element_;
 
-    sk_sp<SkSurface> cached_surface_;
+    std::shared_ptr<nisaba::gpu::GpuSurface> cached_surface_;
+    std::unique_ptr<nisaba::gpu::GpuCanvas>  cached_gpu_canvas_;
     int              cached_w_ = 0;
     int              cached_h_ = 0;
 

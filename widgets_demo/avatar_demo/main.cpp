@@ -51,7 +51,7 @@ public:
                             Avatar {
                                 .radius = 40.0f,
                                 .background_color = 0x8D000000,
-                                .image_path = "/home/x/Work/enki/assets/vaxp.png",
+                                .image_path = "assets/vaxp.png",
                                 .border_width = 3.0f,
                                 .border_color = 0x7D000000,
                                 .shadow_blur = 10.0f

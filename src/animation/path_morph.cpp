@@ -1,73 +1,75 @@
 /// @file path_morph.cpp
-/// @brief Vector SVG path morphing engine implementation using Skia.
+/// @brief Vector SVG path morphing engine implementation using Nisaba.
 
 #include "enki/animation/path_morph.hpp"
-#include <include/core/SkPath.h>
-#include <include/core/SkPathMeasure.h>
-#include <include/utils/SkParsePath.h>
-#include <include/core/SkCanvas.h>
-#include <include/core/SkPaint.h>
-#include <include/core/SkMatrix.h>
-#include <cmath>
+#include "../rendering/nisaba_interop.hpp"
+
+#include <nisaba/canvas/canvas_interface.hpp>
+#include <nisaba/path/path.hpp>
+#include <nisaba/path/path_measure.hpp>
+#include <nisaba/svg/path_parser.hpp>
+
 #include <algorithm>
-#include <unordered_map>
+#include <cmath>
 #include <mutex>
 #include <string>
+#include <unordered_map>
 
 namespace enki {
 
 namespace {
 
-std::vector<Point> sampleSkPath(const SkPath& path, size_t count) {
+std::vector<Point> sampleNisabaPath(const nisaba::Path& path, size_t count) {
     std::vector<Point> points;
     points.reserve(count);
 
-    if (path.isEmpty() || count < 2) {
+    if (path.is_empty() || count < 2) {
         return points;
     }
 
     // Pass 1: Compute total path length across all contours
-    SkPathMeasure measure(path, false);
+    nisaba::PathMeasure measure(path, false);
     std::vector<float> contour_lengths;
     float total_length = 0.0f;
 
     do {
-        float len = measure.getLength();
+        float len = measure.length();
         contour_lengths.push_back(len);
         total_length += len;
-    } while (measure.nextContour());
+    } while (measure.next_contour());
 
     if (total_length <= 0.0f) {
-        SkRect b = path.getBounds();
+        const nisaba::Rect b = path.bounds();
+        const float cx = (b.left() + b.right()) * 0.5f;
+        const float cy = (b.top() + b.bottom()) * 0.5f;
         for (size_t i = 0; i < count; ++i) {
-            points.push_back({b.centerX(), b.centerY()});
+            points.push_back({cx, cy});
         }
         return points;
     }
 
-    // Pass 2: Single-pass linear sampling across contours without resetting measure
-    measure.setPath(&path, false);
+    // Pass 2: Single-pass linear sampling across contours
+    measure.set_path(path, false);
     size_t current_contour_idx = 0;
     float current_contour_start = 0.0f;
     float current_contour_len = contour_lengths.empty() ? 0.0f : contour_lengths[0];
 
     for (size_t i = 0; i < count; ++i) {
         float target_d = (static_cast<float>(i) / static_cast<float>(count - 1)) * total_length;
-        if (target_d >= total_length) target_d = total_length - 0.001f;
+        if (target_d >= total_length) target_d = std::max(0.0f, total_length - 0.001f);
 
         while (current_contour_idx + 1 < contour_lengths.size() &&
                target_d > current_contour_start + current_contour_len) {
             current_contour_start += current_contour_len;
             current_contour_idx++;
-            measure.nextContour();
+            measure.next_contour();
             current_contour_len = contour_lengths[current_contour_idx];
         }
 
         float dist_in_contour = std::clamp(target_d - current_contour_start, 0.0f, current_contour_len);
-        SkPoint pos{0, 0};
-        bool ok = measure.getPosTan(dist_in_contour, &pos, nullptr);
-        (void)ok;
-        points.push_back({pos.x(), pos.y()});
+        nisaba::Point pos{0.0f, 0.0f};
+        (void)measure.get_pos_tan(dist_in_contour, &pos, nullptr);
+        points.push_back({pos.x, pos.y});
     }
 
     return points;
@@ -98,19 +100,19 @@ static bool getOrSampleSvg(std::string_view svg_str, size_t count, SampledSvgEnt
         }
     }
 
-    SkPath sk_path;
-    std::string str(svg_str);
-    if (!SkParsePath::FromSVGString(str.c_str(), &sk_path)) {
+    auto parsed = nisaba::svg::PathParser::parse(svg_str);
+    if (!parsed) {
         return false;
     }
 
     SampledSvgEntry entry;
-    entry.points = sampleSkPath(sk_path, count);
-    SkRect b = sk_path.getBounds();
-    if (b.isEmpty()) {
-        b = SkRect::MakeWH(100.0f, 100.0f);
+    entry.points = sampleNisabaPath(*parsed, count);
+    nisaba::Rect b = parsed->bounds();
+    if (b.width() <= 0.0f && b.height() <= 0.0f) {
+        entry.bounds = Rect{0.0f, 0.0f, 100.0f, 100.0f};
+    } else {
+        entry.bounds = Rect{b.left(), b.top(), b.width(), b.height()};
     }
-    entry.bounds = Rect{b.left(), b.top(), b.width(), b.height()};
     entry.is_closed = (svg_str.find('Z') != std::string_view::npos ||
                        svg_str.find('z') != std::string_view::npos);
 
@@ -143,39 +145,41 @@ PathMorph::PathMorph(std::string_view from_svg_path, std::string_view to_svg_pat
 }
 
 PathMorph::PathMorph(const Path& from_path, const Path& to_path, size_t sample_points) {
-    const auto* sk_a = static_cast<const SkPath*>(from_path.getNativeHandle());
-    const auto* sk_b = static_cast<const SkPath*>(to_path.getNativeHandle());
+    const auto* path_a = static_cast<const nisaba::Path*>(from_path.getNativeHandle());
+    const auto* path_b = static_cast<const nisaba::Path*>(to_path.getNativeHandle());
 
-    if (sk_a && sk_b) {
-        resample(sk_a, sk_b, sample_points);
+    if (path_a && path_b) {
+        resample(path_a, path_b, sample_points);
     }
 }
 
-void PathMorph::resample(const void* sk_path_a_ptr, const void* sk_path_b_ptr, size_t samples) {
-    const auto& sk_a = *static_cast<const SkPath*>(sk_path_a_ptr);
-    const auto& sk_b = *static_cast<const SkPath*>(sk_path_b_ptr);
+void PathMorph::resample(const void* path_a_ptr, const void* path_b_ptr, size_t samples) {
+    const auto& pa = *static_cast<const nisaba::Path*>(path_a_ptr);
+    const auto& pb = *static_cast<const nisaba::Path*>(path_b_ptr);
 
     size_t count = std::clamp(samples, static_cast<size_t>(10), static_cast<size_t>(300));
 
-    points_a_ = sampleSkPath(sk_a, count);
-    points_b_ = sampleSkPath(sk_b, count);
+    points_a_ = sampleNisabaPath(pa, count);
+    points_b_ = sampleNisabaPath(pb, count);
 
     if (points_a_.size() == count && points_b_.size() == count) {
         is_valid_ = true;
 
-        SkPathMeasure ma(sk_a, false);
-        SkPathMeasure mb(sk_b, false);
-        is_closed_ = ma.isClosed() && mb.isClosed();
+        nisaba::PathMeasure ma(pa, false);
+        nisaba::PathMeasure mb(pb, false);
+        is_closed_ = ma.is_closed() && mb.is_closed();
 
-        SkRect ba = sk_a.getBounds();
-        SkRect bb = sk_b.getBounds();
-        SkRect bu;
-        bu.join(ba);
-        bu.join(bb);
-        if (bu.isEmpty()) {
-            bu = SkRect::MakeWH(100.0f, 100.0f);
+        const nisaba::Rect ba = pa.bounds();
+        const nisaba::Rect bb = pb.bounds();
+        const float min_x = std::min(ba.left(), bb.left());
+        const float min_y = std::min(ba.top(), bb.top());
+        const float max_x = std::max(ba.right(), bb.right());
+        const float max_y = std::max(ba.bottom(), bb.bottom());
+        if (max_x <= min_x && max_y <= min_y) {
+            bounds_union_ = Rect{0.0f, 0.0f, 100.0f, 100.0f};
+        } else {
+            bounds_union_ = Rect{min_x, min_y, max_x - min_x, max_y - min_y};
         }
-        bounds_union_ = Rect{bu.left(), bu.top(), bu.width(), bu.height()};
     }
 }
 
@@ -212,13 +216,13 @@ void PathMorph::render(Canvas& canvas, const Rect& dst, float t, const Paint& pa
     auto morphed_path = evaluate(t);
     if (!morphed_path) return;
 
-    auto* sk_canvas = static_cast<SkCanvas*>(canvas.getNativeHandle());
-    if (!sk_canvas) return;
+    auto* nb_canvas = static_cast<nisaba::ICanvas*>(canvas.getNativeHandle());
+    if (!nb_canvas) return;
 
-    const auto* sk_path = static_cast<const SkPath*>(morphed_path->getNativeHandle());
-    if (!sk_path) return;
+    const auto* nb_path = static_cast<const nisaba::Path*>(morphed_path->getNativeHandle());
+    if (!nb_path || nb_path->is_empty()) return;
 
-    sk_canvas->save();
+    nb_canvas->save();
 
     // Scale and center into dst
     float bw = std::max(1.0f, bounds_union_.width);
@@ -231,25 +235,25 @@ void PathMorph::render(Canvas& canvas, const Rect& dst, float t, const Paint& pa
     float ox = dst.x + (dst.width - bw * scale) * 0.5f;
     float oy = dst.y + (dst.height - bh * scale) * 0.5f;
 
-    sk_canvas->translate(ox, oy);
-    sk_canvas->scale(scale, scale);
-    sk_canvas->translate(-bounds_union_.x, -bounds_union_.y);
+    nb_canvas->translate(ox, oy);
+    nb_canvas->scale(scale, scale);
+    nb_canvas->translate(-bounds_union_.x, -bounds_union_.y);
 
-    SkPaint sk_paint;
-    sk_paint.setAntiAlias(true);
-    sk_paint.setColor(paint.getColor());
+    nisaba::Paint nb_paint(detail::toNisabaColor(paint.getColor()));
+    nb_paint.anti_alias = true;
+
     if (is_stroke) {
-        sk_paint.setStyle(SkPaint::kStroke_Style);
+        nisaba::Stroke stroke;
         float sw = paint.getStrokeWidth();
-        sk_paint.setStrokeWidth(sw > 0.0f ? sw / scale : 2.0f / scale);
-        sk_paint.setStrokeCap(SkPaint::kRound_Cap);
-        sk_paint.setStrokeJoin(SkPaint::kRound_Join);
+        stroke.width = (sw > 0.0f ? sw / scale : 2.0f / scale);
+        stroke.line_cap = nisaba::LineCap::Round;
+        stroke.line_join = nisaba::LineJoin::Round;
+        nb_canvas->stroke_path(*nb_path, nb_paint, stroke);
     } else {
-        sk_paint.setStyle(SkPaint::kFill_Style);
+        nb_canvas->fill_path(*nb_path, nb_paint);
     }
 
-    sk_canvas->drawPath(*sk_path, sk_paint);
-    sk_canvas->restore();
+    nb_canvas->restore();
 }
 
 } // namespace enki

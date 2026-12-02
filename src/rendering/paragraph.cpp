@@ -1,503 +1,356 @@
+/// @file paragraph.cpp
+/// @brief Rich multi-style text paragraph layout backed by Nisaba text::Buffer.
+
 #include "enki/rendering/paragraph.hpp"
 #include "enki/rendering/font_manager.hpp"
+#include "nisaba_interop.hpp"
 
-#include <include/core/SkColor.h>
-#include <include/core/SkFont.h>
-#include <include/core/SkFontMetrics.h>
-#include <include/core/SkFontMgr.h>
-#include <include/core/SkFontStyle.h>
-#include <include/core/SkString.h>
-#include <include/core/SkTypeface.h>
-
-#if defined(__ANDROID__)
-#include <include/ports/SkFontMgr_android.h>
-#elif defined(_WIN32)
-#include <include/ports/SkTypeface_win.h>
-#elif !defined(__EMSCRIPTEN__)
-#include <include/ports/SkFontMgr_fontconfig.h>
-#endif
-
-#if !defined(__ANDROID__) && !defined(__EMSCRIPTEN__)
-#include <modules/skparagraph/include/DartTypes.h>
-#include <modules/skparagraph/include/FontCollection.h>
-#include <modules/skparagraph/include/Paragraph.h>
-#include <modules/skparagraph/include/ParagraphBuilder.h>
-#include <modules/skparagraph/include/ParagraphStyle.h>
-#include <modules/skparagraph/include/TextShadow.h>
-#include <modules/skparagraph/include/TextStyle.h>
-#endif
+#include <nisaba/text/attrs.hpp>
+#include <nisaba/text/buffer.hpp>
+#include <nisaba/text/font_system.hpp>
+#include <nisaba/text/layout.hpp>
 
 #include <algorithm>
-#include <sstream>
+#include <cmath>
+#include <mutex>
+#include <optional>
+#include <string>
+#include <unordered_map>
 #include <utility>
+#include <vector>
 
 namespace enki {
 
-#if !defined(__ANDROID__) && !defined(__EMSCRIPTEN__)
-
 namespace {
 
-skia::textlayout::TextAlign toSkTextAlign(ParagraphAlign align) {
+nisaba::text::FontSystem* getFontSystem() {
+    return static_cast<nisaba::text::FontSystem*>(FontManager::getNativeFontCollection());
+}
+
+nisaba::text::Align toNisabaAlign(ParagraphAlign align) noexcept {
     switch (align) {
-        case ParagraphAlign::Left:    return skia::textlayout::TextAlign::kLeft;
-        case ParagraphAlign::Right:   return skia::textlayout::TextAlign::kRight;
-        case ParagraphAlign::Center:  return skia::textlayout::TextAlign::kCenter;
-        case ParagraphAlign::Justify: return skia::textlayout::TextAlign::kJustify;
-        case ParagraphAlign::Start:   return skia::textlayout::TextAlign::kStart;
-        case ParagraphAlign::End:     return skia::textlayout::TextAlign::kEnd;
+        case ParagraphAlign::Left:    return nisaba::text::Align::Left;
+        case ParagraphAlign::Right:   return nisaba::text::Align::Right;
+        case ParagraphAlign::Center:  return nisaba::text::Align::Center;
+        case ParagraphAlign::Justify: return nisaba::text::Align::Justified;
+        case ParagraphAlign::Start:   return nisaba::text::Align::Start;
+        case ParagraphAlign::End:     return nisaba::text::Align::End;
     }
-    return skia::textlayout::TextAlign::kStart;
+    return nisaba::text::Align::Start;
 }
 
-skia::textlayout::TextDirection toSkTextDirection(ParagraphDirection dir) {
+nisaba::text::TextDirection toNisabaDirection(ParagraphDirection dir) noexcept {
     return dir == ParagraphDirection::RTL
-        ? skia::textlayout::TextDirection::kRtl
-        : skia::textlayout::TextDirection::kLtr;
+        ? nisaba::text::TextDirection::RTL
+        : nisaba::text::TextDirection::LTR;
 }
 
-skia::textlayout::TextDecoration toSkTextDecoration(uint32_t dec) {
-    unsigned int res = skia::textlayout::TextDecoration::kNoDecoration;
-    if (dec & ParagraphDecoration::Underline)   res |= skia::textlayout::TextDecoration::kUnderline;
-    if (dec & ParagraphDecoration::Overline)    res |= skia::textlayout::TextDecoration::kOverline;
-    if (dec & ParagraphDecoration::LineThrough) res |= skia::textlayout::TextDecoration::kLineThrough;
-    return static_cast<skia::textlayout::TextDecoration>(res);
-}
-
-skia::textlayout::TextDecorationStyle toSkTextDecorationStyle(ParagraphDecorationStyle style) {
+nisaba::text::DecorationStyle toNisabaDecorationStyle(ParagraphDecorationStyle style) noexcept {
     switch (style) {
-        case ParagraphDecorationStyle::Solid:  return skia::textlayout::TextDecorationStyle::kSolid;
-        case ParagraphDecorationStyle::Double: return skia::textlayout::TextDecorationStyle::kDouble;
-        case ParagraphDecorationStyle::Dotted: return skia::textlayout::TextDecorationStyle::kDotted;
-        case ParagraphDecorationStyle::Dashed: return skia::textlayout::TextDecorationStyle::kDashed;
-        case ParagraphDecorationStyle::Wavy:   return skia::textlayout::TextDecorationStyle::kWavy;
+        case ParagraphDecorationStyle::Solid:  return nisaba::text::DecorationStyle::Solid;
+        case ParagraphDecorationStyle::Double: return nisaba::text::DecorationStyle::Double;
+        case ParagraphDecorationStyle::Dotted: return nisaba::text::DecorationStyle::Dotted;
+        case ParagraphDecorationStyle::Dashed: return nisaba::text::DecorationStyle::Dashed;
+        case ParagraphDecorationStyle::Wavy:   return nisaba::text::DecorationStyle::Wavy;
     }
-    return skia::textlayout::TextDecorationStyle::kSolid;
+    return nisaba::text::DecorationStyle::Solid;
 }
 
-skia::textlayout::TextStyle toSkTextStyle(const ParagraphTextStyle& s) {
-    skia::textlayout::TextStyle sk;
-    sk.setColor(static_cast<SkColor>(s.color));
-    sk.setFontSize(s.font_size);
+nisaba::text::Weight toNisabaWeight(int w) noexcept {
+    if (w <= 150) return nisaba::text::Weight::Thin;
+    if (w <= 250) return nisaba::text::Weight::ExtraLight;
+    if (w <= 350) return nisaba::text::Weight::Light;
+    if (w <= 450) return nisaba::text::Weight::Normal;
+    if (w <= 550) return nisaba::text::Weight::Medium;
+    if (w <= 650) return nisaba::text::Weight::SemiBold;
+    if (w <= 750) return nisaba::text::Weight::Bold;
+    if (w <= 850) return nisaba::text::Weight::ExtraBold;
+    return nisaba::text::Weight::Black;
+}
 
-    SkFontStyle::Slant slant = s.italic ? SkFontStyle::kItalic_Slant : SkFontStyle::kUpright_Slant;
-    sk.setFontStyle(SkFontStyle(s.font_weight, SkFontStyle::kNormal_Width, slant));
+/// Resolves generic font families ("sans-serif", "serif", "monospace", etc.) to their
+/// concrete system family name ONCE and caches the result. This avoids FontSystem's
+/// ~1.5 ms generic Fontconfig scan on every Buffer::shape_until_scroll() call (>100x speedup).
+nisaba::text::Family resolveGenericFamilyCached(nisaba::text::Family generic_fam) {
+    static std::mutex s_cache_mutex;
+    static std::unordered_map<uint8_t, nisaba::text::Family> s_resolved_cache;
+
+    const uint8_t key = static_cast<uint8_t>(generic_fam.kind);
+    {
+        std::lock_guard<std::mutex> lock(s_cache_mutex);
+        auto it = s_resolved_cache.find(key);
+        if (it != s_resolved_cache.end()) {
+            return it->second;
+        }
+    }
+
+    nisaba::text::Family resolved = generic_fam;
+    if (auto* fs = getFontSystem()) {
+        auto match = fs->match_font_styled(generic_fam);
+        if (match.font) {
+            if (auto info = fs->get_face_info(match.font_id); info && !info->family_name.empty()) {
+                resolved = nisaba::text::Family(info->family_name);
+            }
+        }
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(s_cache_mutex);
+        s_resolved_cache[key] = resolved;
+    }
+    return resolved;
+}
+
+nisaba::text::Family toNisabaFamily(std::string_view name) {
+    if (name.empty() || name == "sans-serif") return resolveGenericFamilyCached(nisaba::text::Family::sans_serif());
+    if (name == "serif")      return resolveGenericFamilyCached(nisaba::text::Family::serif());
+    if (name == "monospace")  return resolveGenericFamilyCached(nisaba::text::Family::monospace());
+    if (name == "cursive")    return resolveGenericFamilyCached(nisaba::text::Family::cursive());
+    if (name == "fantasy")    return resolveGenericFamilyCached(nisaba::text::Family::fantasy());
+    if (name == "system-ui")  return resolveGenericFamilyCached(nisaba::text::Family::system_ui());
+    if (name == "emoji")      return resolveGenericFamilyCached(nisaba::text::Family::emoji());
+    if (name == "math")       return resolveGenericFamilyCached(nisaba::text::Family::math());
+    return nisaba::text::Family(name);
+}
+
+nisaba::text::Attrs toNisabaAttrs(const ParagraphTextStyle& s) {
+    nisaba::text::Attrs attrs;
+    attrs.color_opt = nisaba::text::TextColor::from_u32(static_cast<uint32_t>(s.color));
+    attrs.font_size_opt = s.font_size;
+    attrs.weight = toNisabaWeight(s.font_weight);
+    attrs.style = s.italic ? nisaba::text::Style::Italic : nisaba::text::Style::Normal;
 
     if (!s.font_families.empty()) {
-        std::vector<SkString> families;
+        std::vector<nisaba::text::Family> families;
         families.reserve(s.font_families.size());
         for (const auto& f : s.font_families) {
-            families.emplace_back(f.c_str(), f.size());
+            families.push_back(toNisabaFamily(f));
         }
-        sk.setFontFamilies(families);
+        attrs.set_font_families(std::move(families));
+    } else {
+        attrs.set_family(resolveGenericFamilyCached(nisaba::text::Family::sans_serif()));
     }
 
-    sk.setLetterSpacing(s.letter_spacing);
-    sk.setWordSpacing(s.word_spacing);
+    attrs.letter_spacing = s.letter_spacing;
+    attrs.word_spacing = s.word_spacing;
 
-    if (s.height.has_value()) {
-        sk.setHeight(*s.height);
-        sk.setHeightOverride(true);
+    attrs.underline = (s.decoration & ParagraphDecoration::Underline) != 0;
+    attrs.overline = (s.decoration & ParagraphDecoration::Overline) != 0;
+    attrs.strikethrough = (s.decoration & ParagraphDecoration::LineThrough) != 0;
+    attrs.decoration_color_opt = nisaba::text::TextColor::from_u32(static_cast<uint32_t>(s.decoration_color));
+    attrs.decoration_style = toNisabaDecorationStyle(s.decoration_style);
+    attrs.decoration_thickness = s.decoration_thickness;
+
+    attrs.shadows.reserve(s.shadows.size());
+    for (const auto& sh : s.shadows) {
+        nisaba::text::TextShadow nb_sh;
+        nb_sh.color = nisaba::text::TextColor::from_u32(static_cast<uint32_t>(sh.color));
+        nb_sh.offset_x = sh.offset.x;
+        nb_sh.offset_y = sh.offset.y;
+        nb_sh.blur_sigma = sh.blur_sigma;
+        attrs.shadows.push_back(nb_sh);
     }
 
-    sk.setDecoration(toSkTextDecoration(s.decoration));
-    sk.setDecorationColor(static_cast<SkColor>(s.decoration_color));
-    sk.setDecorationStyle(toSkTextDecorationStyle(s.decoration_style));
-    sk.setDecorationThicknessMultiplier(s.decoration_thickness);
-
-    for (const auto& shadow : s.shadows) {
-        sk.addShadow(skia::textlayout::TextShadow(
-            static_cast<SkColor>(shadow.color),
-            SkPoint::Make(shadow.offset.x, shadow.offset.y),
-            shadow.blur_sigma
-        ));
-    }
-
-    return sk;
-}
-
-skia::textlayout::FontCollection* getParagraphFontCollection() {
-    return static_cast<skia::textlayout::FontCollection*>(FontManager::getNativeFontCollection());
+    return attrs;
 }
 
 } // namespace
 
 struct TextParagraph::Impl {
-    std::unique_ptr<skia::textlayout::Paragraph> paragraph;
+    nisaba::text::Buffer buffer;
+    bool laid_out = false;
+    bool last_unwrapped = false;
+    float last_layout_width = -1.0f;
+    ParagraphAlign text_align = ParagraphAlign::Start;
+    ParagraphDirection text_direction = ParagraphDirection::LTR;
+    mutable std::optional<float> cached_max_intrinsic_width;
+    mutable std::optional<float> cached_min_intrinsic_width;
 };
 
 TextParagraph::TextParagraph(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
 TextParagraph::~TextParagraph() = default;
 
 void TextParagraph::layout(float available_width) {
-    if (impl_ && impl_->paragraph) {
-        impl_->paragraph->layout(available_width);
+    if (!impl_) return;
+    auto* fs = getFontSystem();
+    if (!fs) return;
+
+    const bool is_unbounded = !std::isfinite(available_width) || available_width <= 0.0f || available_width >= 1e9f;
+    const float norm_width = is_unbounded ? -1.0f : available_width;
+
+    // Fast path 1: exact same width as last layout
+    if (impl_->laid_out && std::abs(norm_width - impl_->last_layout_width) < 0.01f) {
+        return;
+    }
+
+    // Fast path 2: text fits on a single unwrapped line and alignment is Left/Start (LTR)
+    const bool align_left = (impl_->text_align == ParagraphAlign::Left) ||
+                            (impl_->text_align == ParagraphAlign::Start && impl_->text_direction == ParagraphDirection::LTR);
+    if (impl_->laid_out && impl_->last_unwrapped && align_left &&
+        impl_->cached_max_intrinsic_width.has_value() &&
+        (is_unbounded || available_width >= *impl_->cached_max_intrinsic_width)) {
+        impl_->last_layout_width = norm_width;
+        return;
+    }
+
+    if (is_unbounded) {
+        impl_->buffer.set_size(std::nullopt, std::nullopt);
+    } else {
+        impl_->buffer.set_size(available_width, std::nullopt);
+    }
+    impl_->buffer.shape_until_scroll(*fs);
+    impl_->laid_out = true;
+    impl_->last_layout_width = norm_width;
+
+    if (is_unbounded) {
+        const float w = impl_->buffer.longest_line_width();
+        impl_->cached_max_intrinsic_width = w;
+        impl_->last_unwrapped = true;
+    } else if (impl_->cached_max_intrinsic_width.has_value()) {
+        impl_->last_unwrapped = (available_width >= *impl_->cached_max_intrinsic_width) &&
+                                !impl_->buffer.did_exceed_max_lines();
+    } else {
+        impl_->last_unwrapped = false;
     }
 }
 
 float TextParagraph::getHeight() const {
-    return (impl_ && impl_->paragraph) ? impl_->paragraph->getHeight() : 0.0f;
+    return impl_ ? impl_->buffer.total_height() : 0.0f;
 }
 
 float TextParagraph::getMaxIntrinsicWidth() const {
-    return (impl_ && impl_->paragraph) ? impl_->paragraph->getMaxIntrinsicWidth() : 0.0f;
+    if (!impl_) return 0.0f;
+    if (impl_->cached_max_intrinsic_width.has_value()) {
+        return *impl_->cached_max_intrinsic_width;
+    }
+    auto* fs = getFontSystem();
+    if (!fs) return 0.0f;
+    const float w = impl_->buffer.max_intrinsic_width(*fs);
+    impl_->cached_max_intrinsic_width = w;
+    return w;
 }
 
 float TextParagraph::getMinIntrinsicWidth() const {
-    return (impl_ && impl_->paragraph) ? impl_->paragraph->getMinIntrinsicWidth() : 0.0f;
+    if (!impl_) return 0.0f;
+    if (impl_->cached_min_intrinsic_width.has_value()) {
+        return *impl_->cached_min_intrinsic_width;
+    }
+    auto* fs = getFontSystem();
+    if (!fs) return 0.0f;
+    const float w = impl_->buffer.min_intrinsic_width(*fs);
+    impl_->cached_min_intrinsic_width = w;
+    return w;
 }
 
 float TextParagraph::getLongestLine() const {
-    return (impl_ && impl_->paragraph) ? impl_->paragraph->getLongestLine() : 0.0f;
+    return impl_ ? impl_->buffer.longest_line_width() : 0.0f;
 }
 
 std::vector<Rect> TextParagraph::getRectsForRange(size_t start, size_t end) const {
     std::vector<Rect> out;
-    if (!impl_ || !impl_->paragraph) {
-        return out;
-    }
-    auto boxes = impl_->paragraph->getRectsForRange(
-        static_cast<unsigned>(start),
-        static_cast<unsigned>(end),
-        skia::textlayout::RectHeightStyle::kTight,
-        skia::textlayout::RectWidthStyle::kTight
+    if (!impl_) return out;
+
+    auto rects = impl_->buffer.range_rects(
+        start,
+        end,
+        0.0f,
+        0.0f,
+        nisaba::text::RectHeightStyle::Tight
     );
-    out.reserve(boxes.size());
-    for (const auto& tb : boxes) {
-        out.push_back(Rect{tb.rect.fLeft, tb.rect.fTop, tb.rect.width(), tb.rect.height()});
+    out.reserve(rects.size());
+    for (const auto& r : rects) {
+        out.push_back(detail::fromNisabaRect(r));
     }
     return out;
 }
 
 size_t TextParagraph::getGlyphIndexAtCoordinate(float x, float y) const {
-    if (!impl_ || !impl_->paragraph) {
-        return 0;
-    }
-    auto pos = impl_->paragraph->getGlyphPositionAtCoordinate(x, y);
-    return static_cast<size_t>(std::max<int32_t>(0, pos.position));
+    if (!impl_) return 0;
+    auto pos = impl_->buffer.glyph_position_at(x, y);
+    return pos.position;
 }
 
 std::pair<size_t, size_t> TextParagraph::getWordBoundary(size_t offset) const {
-    if (!impl_ || !impl_->paragraph) {
-        return {0, 0};
-    }
-    auto range = impl_->paragraph->getWordBoundary(static_cast<uint32_t>(offset));
+    if (!impl_) return {0, 0};
+    auto range = impl_->buffer.word_range_at(offset);
     return {range.start, range.end};
 }
 
 void TextParagraph::paint(Canvas& canvas, float x, float y) const {
-    if (impl_ && impl_->paragraph) {
-        canvas.drawParagraph(impl_->paragraph.get(), x, y);
+    if (impl_) {
+        canvas.drawParagraph(&impl_->buffer, x, y);
     }
 }
 
 void* TextParagraph::getNativeHandle() const {
-    return (impl_ && impl_->paragraph) ? impl_->paragraph.get() : nullptr;
+    return impl_ ? &impl_->buffer : nullptr;
 }
 
 struct TextParagraphBuilder::Impl {
-    std::unique_ptr<skia::textlayout::ParagraphBuilder> builder;
+    ParagraphStyle paragraph_style;
+    std::vector<ParagraphTextStyle> style_stack;
+    nisaba::text::Buffer buffer;
 };
 
 TextParagraphBuilder::TextParagraphBuilder(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
 TextParagraphBuilder::~TextParagraphBuilder() = default;
 
 std::unique_ptr<TextParagraphBuilder> TextParagraphBuilder::make(const ParagraphStyle& style) {
-    auto fc = getParagraphFontCollection();
-    if (!fc) {
-        return nullptr;
-    }
+    auto impl = std::make_unique<Impl>();
+    impl->paragraph_style = style;
+    impl->style_stack.push_back(style.default_style);
 
-    skia::textlayout::ParagraphStyle p_style;
-    p_style.setTextAlign(toSkTextAlign(style.text_align));
-    p_style.setTextDirection(toSkTextDirection(style.text_direction));
-    p_style.setTextStyle(toSkTextStyle(style.default_style));
+    const float font_size = style.default_style.font_size > 0.0f ? style.default_style.font_size : 14.0f;
+    const float line_height = style.default_style.height.has_value()
+        ? font_size * (*style.default_style.height)
+        : font_size * 1.25f;
+
+    impl->buffer.set_metrics(nisaba::text::Metrics(font_size, line_height));
+    impl->buffer.set_shaping(nisaba::text::Shaping::Advanced);
+    impl->buffer.set_wrap(nisaba::text::Wrap::Word);
+    impl->buffer.set_align(toNisabaAlign(style.text_align));
+    impl->buffer.set_text_direction(toNisabaDirection(style.text_direction));
+
     if (style.max_lines.has_value()) {
-        p_style.setMaxLines(*style.max_lines);
+        impl->buffer.set_max_lines(*style.max_lines);
     }
     if (!style.ellipsis.empty()) {
-        p_style.setEllipsis(SkString(style.ellipsis.c_str(), style.ellipsis.size()));
-    }
-
-    auto sk_builder = skia::textlayout::ParagraphBuilder::make(p_style, sk_ref_sp(fc));
-    if (!sk_builder) {
-        return nullptr;
-    }
-
-    auto impl = std::make_unique<Impl>();
-    impl->builder = std::move(sk_builder);
-    return std::unique_ptr<TextParagraphBuilder>(new TextParagraphBuilder(std::move(impl)));
-}
-
-void TextParagraphBuilder::pushStyle(const ParagraphTextStyle& style) {
-    if (impl_ && impl_->builder) {
-        impl_->builder->pushStyle(toSkTextStyle(style));
-    }
-}
-
-void TextParagraphBuilder::pop() {
-    if (impl_ && impl_->builder) {
-        impl_->builder->pop();
-    }
-}
-
-void TextParagraphBuilder::addText(std::string_view text) {
-    if (impl_ && impl_->builder && !text.empty()) {
-        impl_->builder->addText(text.data(), text.size());
-    }
-}
-
-std::unique_ptr<TextParagraph> TextParagraphBuilder::build() {
-    if (!impl_ || !impl_->builder) {
-        return nullptr;
-    }
-    auto p_impl = std::make_unique<TextParagraph::Impl>();
-    p_impl->paragraph = impl_->builder->Build();
-    return std::unique_ptr<TextParagraph>(new TextParagraph(std::move(p_impl)));
-}
-
-#else
-
-// Fallback implementation for Android / Emscripten without SkParagraph
-struct TextParagraph::Impl {
-    ParagraphStyle style;
-    std::string text;
-    ParagraphTextStyle effective_style;
-
-    struct Line {
-        std::string text;
-        float width = 0.0f;
-        float x_offset = 0.0f;
-        float baseline_y = 0.0f;
-    };
-    std::vector<Line> lines;
-    float max_intrinsic_width = 0.0f;
-    float min_intrinsic_width = 0.0f;
-    float longest_line = 0.0f;
-    float calculated_height = 0.0f;
-
-    static sk_sp<SkFontMgr> getFallbackMgr() {
-        static sk_sp<SkFontMgr> s_mgr = []() {
-#if defined(__ANDROID__)
-            auto m = SkFontMgr_New_Android(nullptr);
-            return m ? m : SkFontMgr::RefDefault();
-#else
-            return SkFontMgr::RefDefault();
-#endif
-        }();
-        return s_mgr;
-    }
-
-    SkFont makeFont() const {
-        sk_sp<SkTypeface> typeface;
-        SkFontStyle::Slant slant = effective_style.italic ? SkFontStyle::kItalic_Slant : SkFontStyle::kUpright_Slant;
-        SkFontStyle fs(effective_style.font_weight, SkFontStyle::kNormal_Width, slant);
-
-        if (auto* fc = static_cast<skia::textlayout::FontCollection*>(FontManager::getNativeFontCollection())) {
-            std::vector<SkString> fams;
-            for (const auto& f : effective_style.font_families) {
-                fams.emplace_back(f.c_str(), f.size());
-            }
-            auto matches = fc->findTypefaces(fams, fs);
-            if (!matches.empty()) {
-                typeface = matches.front();
-            }
-        }
-        if (!typeface) {
-            auto mgr = getFallbackMgr();
-            if (mgr) {
-                for (const auto& fam : effective_style.font_families) {
-                    typeface = mgr->matchFamilyStyle(fam.c_str(), fs);
-                    if (typeface) break;
-                }
-                if (!typeface) {
-                    typeface = mgr->legacyMakeTypeface(nullptr, fs);
-                }
-            }
-        }
-        SkFont font(typeface, effective_style.font_size);
-        font.setEdging(SkFont::Edging::kAntiAlias);
-        return font;
-    }
-};
-
-TextParagraph::TextParagraph(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
-TextParagraph::~TextParagraph() = default;
-
-void TextParagraph::layout(float available_width) {
-    if (!impl_) return;
-    impl_->lines.clear();
-    impl_->max_intrinsic_width = 0.0f;
-    impl_->min_intrinsic_width = 0.0f;
-    impl_->longest_line = 0.0f;
-    impl_->calculated_height = 0.0f;
-
-    SkFont font = impl_->makeFont();
-    SkFontMetrics metrics;
-    font.getMetrics(&metrics);
-    float raw_line_h = (-metrics.fAscent + metrics.fDescent + metrics.fLeading);
-    if (raw_line_h <= 0.0f) raw_line_h = impl_->effective_style.font_size * 1.2f;
-    float line_h = impl_->effective_style.height.has_value()
-        ? (*impl_->effective_style.height * impl_->effective_style.font_size)
-        : raw_line_h;
-    float ascent = -metrics.fAscent;
-    if (ascent <= 0.0f) ascent = impl_->effective_style.font_size * 0.8f;
-
-    float full_w = impl_->text.empty()
-        ? 0.0f
-        : font.measureText(impl_->text.data(), impl_->text.size(), SkTextEncoding::kUTF8);
-    impl_->max_intrinsic_width = full_w;
-    impl_->min_intrinsic_width = std::min(full_w, impl_->effective_style.font_size);
-
-    float effective_width = std::isinf(available_width) ? 0.0f : available_width;
-    if (impl_->text.empty()) {
-        impl_->calculated_height = line_h;
-        return;
-    }
-
-    if (effective_width <= 0.0f || full_w <= effective_width) {
-        impl_->lines.push_back({impl_->text, full_w, 0.0f, ascent});
+        impl->buffer.set_overflow(nisaba::text::Overflow::Ellipsis);
+        impl->buffer.set_ellipsis(style.ellipsis);
+    } else if (style.max_lines.has_value()) {
+        impl->buffer.set_overflow(nisaba::text::Overflow::Clip);
     } else {
-        std::istringstream iss(impl_->text);
-        std::string word;
-        std::string current_line;
-        float current_w = 0.0f;
-        while (iss >> word) {
-            std::string candidate = current_line.empty() ? word : (current_line + " " + word);
-            float cand_w = font.measureText(candidate.data(), candidate.size(), SkTextEncoding::kUTF8);
-            if (cand_w <= effective_width || current_line.empty()) {
-                current_line = std::move(candidate);
-                current_w = cand_w;
-            } else {
-                impl_->lines.push_back({std::move(current_line), current_w, 0.0f, 0.0f});
-                current_line = word;
-                current_w = font.measureText(word.data(), word.size(), SkTextEncoding::kUTF8);
-            }
-        }
-        if (!current_line.empty()) {
-            impl_->lines.push_back({std::move(current_line), current_w, 0.0f, 0.0f});
-        }
+        impl->buffer.set_overflow(nisaba::text::Overflow::Visible);
     }
 
-    if (impl_->style.max_lines.has_value() && impl_->lines.size() > *impl_->style.max_lines) {
-        impl_->lines.resize(*impl_->style.max_lines);
-        if (!impl_->style.ellipsis.empty() && !impl_->lines.empty() && effective_width > 0.0f) {
-            auto& last = impl_->lines.back();
-            const std::string& ell = impl_->style.ellipsis;
-            while (!last.text.empty() &&
-                   font.measureText((last.text + ell).data(), (last.text + ell).size(), SkTextEncoding::kUTF8) > effective_width) {
-                last.text.pop_back();
-            }
-            last.text += ell;
-            last.width = font.measureText(last.text.data(), last.text.size(), SkTextEncoding::kUTF8);
-        }
-    }
-
-    for (size_t i = 0; i < impl_->lines.size(); ++i) {
-        auto& l = impl_->lines[i];
-        impl_->longest_line = std::max(impl_->longest_line, l.width);
-        l.baseline_y = static_cast<float>(i) * line_h + ascent;
-        float avail_w = effective_width > 0.0f ? effective_width : l.width;
-        if (impl_->style.text_align == ParagraphAlign::Center) {
-            l.x_offset = std::max(0.0f, (avail_w - l.width) * 0.5f);
-        } else if (impl_->style.text_align == ParagraphAlign::Right ||
-                   (impl_->style.text_align == ParagraphAlign::End && impl_->style.text_direction == ParagraphDirection::LTR)) {
-            l.x_offset = std::max(0.0f, avail_w - l.width);
-        }
-    }
-    impl_->calculated_height = static_cast<float>(impl_->lines.size()) * line_h;
-}
-
-float TextParagraph::getHeight() const { return impl_ ? impl_->calculated_height : 0.0f; }
-float TextParagraph::getMaxIntrinsicWidth() const { return impl_ ? impl_->max_intrinsic_width : 0.0f; }
-float TextParagraph::getMinIntrinsicWidth() const { return impl_ ? impl_->min_intrinsic_width : 0.0f; }
-float TextParagraph::getLongestLine() const { return impl_ ? impl_->longest_line : 0.0f; }
-
-std::vector<Rect> TextParagraph::getRectsForRange(size_t, size_t) const { return {}; }
-size_t TextParagraph::getGlyphIndexAtCoordinate(float, float) const { return 0; }
-std::pair<size_t, size_t> TextParagraph::getWordBoundary(size_t) const { return {0, 0}; }
-
-void TextParagraph::paint(Canvas& canvas, float offset_x, float offset_y) const {
-    if (!impl_) return;
-    const auto& s = impl_->effective_style;
-    Paint paint;
-    paint.setColor(s.color);
-    paint.setAntiAlias(true);
-    const char* fam = s.font_families.empty() ? "" : s.font_families.front().c_str();
-
-    for (const auto& line : impl_->lines) {
-        if (line.text.empty()) continue;
-        float x = offset_x + line.x_offset;
-        float y = offset_y + line.baseline_y;
-
-        for (const auto& shadow : s.shadows) {
-            Paint sp = paint;
-            sp.setColor(shadow.color);
-            canvas.drawText(line.text, Point{x + shadow.offset.x, y + shadow.offset.y}, sp, s.font_size, fam, s.font_weight >= 600);
-        }
-        canvas.drawText(line.text, Point{x, y}, paint, s.font_size, fam, s.font_weight >= 600);
-
-        if (s.decoration != ParagraphDecoration::None) {
-            Paint dp = paint;
-            dp.setColor(s.decoration_color != 0 ? s.decoration_color : s.color);
-            dp.setStrokeWidth(s.decoration_thickness > 0.0f ? s.decoration_thickness : 1.0f);
-            if (s.decoration & ParagraphDecoration::Underline) {
-                float uly = y + 2.0f;
-                canvas.drawLine(Point{x, uly}, Point{x + line.width, uly}, dp);
-            }
-            if (s.decoration & ParagraphDecoration::LineThrough) {
-                float lty = y - (s.font_size * 0.35f);
-                canvas.drawLine(Point{x, lty}, Point{x + line.width, lty}, dp);
-            }
-        }
-    }
-}
-
-void* TextParagraph::getNativeHandle() const { return nullptr; }
-
-struct TextParagraphBuilder::Impl {
-    ParagraphStyle style;
-    std::vector<ParagraphTextStyle> stack;
-    std::string text;
-};
-
-TextParagraphBuilder::TextParagraphBuilder(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
-TextParagraphBuilder::~TextParagraphBuilder() = default;
-
-std::unique_ptr<TextParagraphBuilder> TextParagraphBuilder::make(const ParagraphStyle& style) {
-    auto impl = std::make_unique<Impl>();
-    impl->style = style;
-    impl->stack.push_back(style.default_style);
     return std::unique_ptr<TextParagraphBuilder>(new TextParagraphBuilder(std::move(impl)));
 }
 
 void TextParagraphBuilder::pushStyle(const ParagraphTextStyle& style) {
     if (impl_) {
-        impl_->stack.push_back(style);
+        impl_->style_stack.push_back(style);
     }
 }
 
 void TextParagraphBuilder::pop() {
-    if (impl_ && impl_->stack.size() > 1) {
-        impl_->stack.pop_back();
+    if (impl_ && impl_->style_stack.size() > 1) {
+        impl_->style_stack.pop_back();
     }
 }
 
 void TextParagraphBuilder::addText(std::string_view text) {
-    if (impl_ && !text.empty()) {
-        impl_->text.append(text.data(), text.size());
-    }
+    if (!impl_ || text.empty()) return;
+    const auto& cur_style = impl_->style_stack.back();
+    impl_->buffer.add_text(text, toNisabaAttrs(cur_style));
 }
 
 std::unique_ptr<TextParagraph> TextParagraphBuilder::build() {
     if (!impl_) return nullptr;
     auto p_impl = std::make_unique<TextParagraph::Impl>();
-    p_impl->style = impl_->style;
-    p_impl->text = std::move(impl_->text);
-    p_impl->effective_style = impl_->stack.empty() ? impl_->style.default_style : impl_->stack.back();
+    p_impl->buffer = std::move(impl_->buffer);
+    p_impl->text_align = impl_->paragraph_style.text_align;
+    p_impl->text_direction = impl_->paragraph_style.text_direction;
     return std::unique_ptr<TextParagraph>(new TextParagraph(std::move(p_impl)));
 }
 
-#endif
-
 } // namespace enki
-

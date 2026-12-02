@@ -271,42 +271,13 @@ anu_sources = files(
   'core/layout_engine/config/Config.cpp'
 )
 
-# Skia (system or prebuilt in core/skia)
-skia_inc = include_directories(is_windows ? 'core/Skia-Windows' : 'core/skia')
+# Nisaba graphics engine (installed on the system)
+nisaba_dep = dependency('nisaba', required : false)
+if not nisaba_dep.found()
+  nisaba_dep = cpp.find_library('nisaba', required : true)
+endif
 
-if is_android
-  # Skia for Android arm64 — built separately via NDK:
-  #   cd core/skia
-  #   bin/gn gen out/Release-android-arm64 --args='target_os="android" target_cpu="arm64" ndk="/path/to/ndk"'
-  #   ninja -C out/Release-android-arm64
-  skia_android_dir = meson.current_source_dir() + '/core/skia/out/Release-android-arm64'
-  skia_dep        = cpp.find_library('skia',        dirs : [skia_android_dir], required : false)
-  skparagraph_dep = cpp.find_library('skparagraph', dirs : [skia_android_dir], required : false)
-  skshaper_dep    = cpp.find_library('skshaper',    dirs : [skia_android_dir], required : false)
-  skunicode_dep   = cpp.find_library('skunicode',   dirs : [skia_android_dir], required : false)
-  skottie_dep     = cpp.find_library('skottie',     dirs : [skia_android_dir], required : false)
-  sksg_dep        = cpp.find_library('sksg',        dirs : [skia_android_dir], required : false)
-  skresources_dep = cpp.find_library('skresources', dirs : [skia_android_dir], required : false)
-elif is_windows
-  skia_win_dir = meson.current_source_dir() + '/core/Skia-Windows/out/Release-x64'
-  skia_dep = cpp.find_library('skia', dirs : [skia_win_dir], required : true)
-  skparagraph_dep = cpp.find_library('skparagraph', dirs : [skia_win_dir], required : false)
-  skshaper_dep    = cpp.find_library('skshaper',    dirs : [skia_win_dir], required : false)
-  skunicode_dep   = cpp.find_library('skunicode',   dirs : [skia_win_dir], required : false)
-  skottie_dep     = cpp.find_library('skottie',     dirs : [skia_win_dir], required : false)
-  sksg_dep        = cpp.find_library('sksg',        dirs : [skia_win_dir], required : false)
-  skresources_dep = cpp.find_library('skresources', dirs : [skia_win_dir], required : false)
-
-  # ── ICU data file required by skunicode / SkParagraph ──────────────────────
-  # Copy icudtl.dat to the build root so that every EXE in any subdirectory can
-  # locate it at startup (Skia's SkIcuLoader searches CWD and EXE directory).
-  icu_dat_src = meson.current_source_dir() + '/core/Skia-Windows/out/Release-x64/icudtl.dat'
-  run_command(
-    'cmd', '/c',
-    'copy /Y "' + icu_dat_src + '" "' + meson.current_build_dir() + '\\icudtl.dat"',
-    check : false,
-  )
-
+if is_windows
   # ── FFmpeg DLLs required by enki_video / video_player_demo ────────────────
   ffmpeg_dll_src = meson.current_source_dir() + '\\core\\ffmpeg-windows\\bin\\*.dll'
   run_command(
@@ -314,38 +285,15 @@ elif is_windows
     'copy /Y "' + ffmpeg_dll_src + '" "' + meson.current_build_dir() + '\\"',
     check : false,
   )
-elif is_wasm
-  skia_wasm_dir = meson.current_source_dir() + '/core/skia/out/Release-wasm'
-  skia_dep        = cpp.find_library('skia',        dirs : [skia_wasm_dir], required : false)
-  skparagraph_dep = cpp.find_library('skparagraph', dirs : [skia_wasm_dir], required : false)
-  skshaper_dep    = cpp.find_library('skshaper',    dirs : [skia_wasm_dir], required : false)
-  skunicode_dep   = cpp.find_library('skunicode',   dirs : [skia_wasm_dir], required : false)
-  skottie_dep     = cpp.find_library('skottie',     dirs : [skia_wasm_dir], required : false)
-  sksg_dep        = cpp.find_library('sksg',        dirs : [skia_wasm_dir], required : false)
-  skresources_dep = cpp.find_library('skresources', dirs : [skia_wasm_dir], required : false)
-else
-  skia_dep = cpp.find_library('skia', dirs : [meson.current_source_dir() + '/core/skia/out/Release-x64'], required : false)
-  if not skia_dep.found()
-    skia_dep = cpp.find_library('skia', required : false)
-  endif
-  skparagraph_dep = cpp.find_library('skparagraph', dirs : [meson.current_source_dir() + '/core/skia/out/Release-x64'], required : false)
-  skshaper_dep    = cpp.find_library('skshaper',    dirs : [meson.current_source_dir() + '/core/skia/out/Release-x64'], required : false)
-  skunicode_dep   = cpp.find_library('skunicode',   dirs : [meson.current_source_dir() + '/core/skia/out/Release-x64'], required : false)
-  skottie_dep     = cpp.find_library('skottie',     dirs : [meson.current_source_dir() + '/core/skia/out/Release-x64'], required : false)
-  sksg_dep        = cpp.find_library('sksg',        dirs : [meson.current_source_dir() + '/core/skia/out/Release-x64'], required : false)
-  skresources_dep = cpp.find_library('skresources', dirs : [meson.current_source_dir() + '/core/skia/out/Release-x64'], required : false)
 endif
 
-# System libraries required by Skia
-# Android/Wasm: fontconfig not available; zlib is part of sysroot
-if is_windows or is_android or is_wasm
-  fontconfig_dep = dependency('', required : false)
-  zlib_dep = dependency('', required : false)
+# Temporary GLEW dependency required by Nisaba GPU backend on desktop
+if is_android or is_wasm
+  glew_dep = dependency('', required : false)
 else
-  fontconfig_dep = dependency('fontconfig', required : false)
-  zlib_dep = dependency('zlib', required : false)
-  if not zlib_dep.found()
-    zlib_dep = cpp.find_library('z', required : false)
+  glew_dep = dependency('glew', required : false)
+  if not glew_dep.found()
+    glew_dep = cpp.find_library('GLEW', required : false)
   endif
 endif
 
@@ -396,57 +344,19 @@ else
   enki_deps += protocol_dep
 endif
 
-if skia_dep.found()
-  # Wrap Skia with compile-time macros so downstream headers see SK_GL
-  skia_with_flags = declare_dependency(
-    dependencies  : [skia_dep],
-    compile_args  : ['-DENKI_HAS_SKIA=1', '-DSK_GL', '-DSK_GANESH'],
-  )
-  enki_deps += [skia_with_flags]
-  if skparagraph_dep.found()
-    enki_deps += skparagraph_dep
-  endif
-  if skshaper_dep.found()
-    enki_deps += skshaper_dep
-  endif
-  if skunicode_dep.found()
-    enki_deps += skunicode_dep
-  endif
-  if skottie_dep.found()
-    enki_deps += skottie_dep
-  endif
-  if sksg_dep.found()
-    enki_deps += sksg_dep
-  endif
-  if skresources_dep.found()
-    enki_deps += skresources_dep
-  endif
-  if fontconfig_dep.found()
-    enki_deps += fontconfig_dep
-  endif
-  if zlib_dep.found()
-    enki_deps += zlib_dep
-  endif
-  if is_windows
-    foreach extra_lib : ['icu', 'harfbuzz', 'freetype2', 'libpng', 'libjpeg', 'libwebp', 'zlib', 'expat']
-      l = cpp.find_library(extra_lib, dirs : [skia_win_dir], required : false)
-      if l.found()
-        enki_deps += l
-      endif
-    endforeach
-  endif
-else
-  # Skia headers are included in enki_inc; compile flags are required
-  skia_compile_flags = declare_dependency(
-    compile_args : ['-DENKI_HAS_SKIA=1', '-DSK_GL', '-DSK_GANESH'],
-  )
-  enki_deps += [skia_compile_flags]
+nisaba_with_flags = declare_dependency(
+  dependencies : [nisaba_dep],
+  compile_args : ['-DENKI_HAS_NISABA=1', '-DNISABA_HAS_GPU=1'],
+)
+enki_deps += [nisaba_with_flags]
+if glew_dep.found()
+  enki_deps += glew_dep
 endif
 
 # ============================================================
 # Include directories
 # ============================================================
-enki_inc          = include_directories('include', is_windows ? 'core/Skia-Windows' : 'core/skia', 'core')
+enki_inc          = include_directories('include', 'core')
 enki_platform_inc = [enki_inc]
 
 # ============================================================
@@ -529,6 +439,7 @@ enki_sources = files(
   'src/rendering/runtime_shader.cpp',
   'src/rendering/paragraph.cpp',
   'src/rendering/raster_surface.cpp',
+  'src/rendering/lottie_composition.cpp',
 
   # Widget Tree
   'src/tree/widget.cpp',
@@ -720,29 +631,12 @@ if avcodec_dep.found()
 endif
 
 # ============================================================
-# Lottie Rendering Subsystem (-fno-rtti to match Skia Skottie)
-# ============================================================
-lottie_cpp_args = cpp.get_id() == 'msvc' ? ['/GR-'] : ['-fno-rtti']
-if skottie_dep.found()
-  lottie_cpp_args += '-DENKI_HAS_SKOTTIE=1'
-endif
-
-lottie_rendering_lib = static_library('enki_lottie_rendering',
-  'src/rendering/lottie_composition.cpp',
-  include_directories : enki_platform_inc,
-  dependencies : enki_deps,
-  cpp_args : lottie_cpp_args,
-  pic : true,
-)
-
-# ============================================================
 # Library target
 # ============================================================
 enki_lib = library('enki',
   enki_sources,
   include_directories : enki_platform_inc,
   dependencies : enki_deps,
-  link_whole : [lottie_rendering_lib],
   install : true,
 )
 
@@ -757,7 +651,6 @@ enki_dep = declare_dependency(
 # ============================================================
 install_subdir('include/enki', install_dir : get_option('includedir'))
 install_subdir('core/layout_engine', install_dir : get_option('includedir'))
-install_subdir(is_windows ? 'core/Skia-Windows/include' : 'core/skia/include', install_dir : get_option('includedir') / 'enki' / 'skia')
 
 # ============================================================
 # Generate pkg-config file
@@ -768,7 +661,7 @@ pkg.generate(enki_lib,
   filebase : 'enki',
   description : 'ENKI Reactive UI Framework for Modern Linux Desktops',
   version : meson.project_version(),
-  subdirs : ['', 'enki', 'enki/skia', 'enki/skia/include'],
+  subdirs : ['', 'enki'],
 )
 
 # ============================================================

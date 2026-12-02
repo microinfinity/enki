@@ -2,11 +2,11 @@
 /// @brief Per-surface element tree and rendering host implementation.
 
 #include "enki/shell/surface_host.hpp"
+#include "../rendering/nisaba_interop.hpp"
 
-#include <include/core/SkCanvas.h>
-#include <include/gpu/GrDirectContext.h>
-#include <include/gpu/GrBackendSurface.h>
-#include <include/gpu/gl/GrGLTypes.h>
+#include <nisaba/gpu/gpu_canvas.hpp>
+#include <nisaba/gpu/gpu_device.hpp>
+#include <nisaba/gpu/gpu_surface.hpp>
 
 
 #if defined(__ANDROID__)
@@ -121,43 +121,30 @@ void SurfaceHost::makeCurrent() {
     }
 }
 
-void SurfaceHost::recreateSkSurface(GrDirectContext* gr_ctx, int w, int h) {
-    if (w <= 0 || h <= 0 || !gr_ctx) return;
+void SurfaceHost::recreateGpuSurface(const std::shared_ptr<nisaba::gpu::GpuDevice>& gpu_dev, int w, int h) {
+    if (w <= 0 || h <= 0 || !gpu_dev) return;
 
     makeCurrent();
 
     GLint fbo = 0;
     glGetIntegerv(GL_FRAMEBUFFER_BINDING, &fbo);
 
-    GLint samples = 0;
-    GLint stencil = 8;
-
-    GrGLFramebufferInfo fb_info;
-    fb_info.fFBOID = static_cast<GrGLuint>(fbo);
-    fb_info.fFormat = 0x8058; // GL_RGBA8
-
-    auto target = GrBackendRenderTarget(
-        w, h,
-        samples,
-        stencil,
-        fb_info
+    cached_surface_ = nisaba::gpu::GpuSurface::from_screen(
+        gpu_dev,
+        static_cast<uint32_t>(w),
+        static_cast<uint32_t>(h),
+        static_cast<uint32_t>(fbo)
     );
-
-    cached_surface_ = SkSurface::MakeFromBackendRenderTarget(
-        gr_ctx,
-        target,
-        kBottomLeft_GrSurfaceOrigin,
-        kRGBA_8888_SkColorType,
-        nullptr,
-        nullptr
-    );
+    cached_gpu_canvas_ = cached_surface_
+        ? std::make_unique<nisaba::gpu::GpuCanvas>(cached_surface_)
+        : nullptr;
 
     cached_w_ = w;
     cached_h_ = h;
 }
 
-void SurfaceHost::paint(GrDirectContext* gr_ctx, Color clear_color) {
-    if (!root_element_ || !gr_ctx) return;
+void SurfaceHost::paint(const std::shared_ptr<nisaba::gpu::GpuDevice>& gpu_dev, Color clear_color) {
+    if (!root_element_ || !gpu_dev) return;
     RenderObject* ro = root_element_->findRenderObject();
     if (!ro) return;
 
@@ -167,31 +154,28 @@ void SurfaceHost::paint(GrDirectContext* gr_ctx, Color clear_color) {
     if (w <= 0 || h <= 0) return;
 
     makeCurrent();
-    gr_ctx->resetContext();
 
-    if (!cached_surface_ || cached_w_ != w || cached_h_ != h) {
-        recreateSkSurface(gr_ctx, w, h);
+    if (!cached_surface_ || !cached_gpu_canvas_) {
+        recreateGpuSurface(gpu_dev, w, h);
+    } else if (cached_w_ != w || cached_h_ != h) {
+        if (!cached_gpu_canvas_->resize(static_cast<uint32_t>(w), static_cast<uint32_t>(h))) {
+            recreateGpuSurface(gpu_dev, w, h);
+        } else {
+            cached_w_ = w;
+            cached_h_ = h;
+        }
     }
 
-    if (!cached_surface_) return;
+    if (!cached_surface_ || !cached_gpu_canvas_) return;
 
-    SkCanvas* sk_canvas = cached_surface_->getCanvas();
-    if (!sk_canvas) return;
+    cached_gpu_canvas_->reset_state();
+    cached_gpu_canvas_->clear(detail::toNisabaColor(clear_color));
 
-    // Clear background
-    const Color cc = clear_color;
-    sk_canvas->clear(SkColorSetARGB(
-        (cc >> 24) & 0xFF,
-        (cc >> 16) & 0xFF,
-        (cc >>  8) & 0xFF,
-        (cc >>  0) & 0xFF
-    ));
-
-    auto canvas = createCanvasWrapper(sk_canvas);
+    auto canvas = createCanvasWrapper(static_cast<nisaba::ICanvas*>(cached_gpu_canvas_.get()));
     PaintContext pctx{*canvas, Point{0.0f, 0.0f}, Rect{0.0f, 0.0f, sz.width, sz.height}, 1.0f};
     ro->paint(pctx);
 
-    gr_ctx->flushAndSubmit();
+    cached_gpu_canvas_->flush();
 }
 
 void SurfaceHost::swapBuffers() {

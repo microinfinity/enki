@@ -1,76 +1,53 @@
+/// @file font_manager.cpp
+/// @brief Custom font loading and FontSystem singleton backed by Nisaba.
+
 #include "enki/rendering/font_manager.hpp"
 #include "enki/core/string_utils.hpp"
-#include <include/core/SkFontMgr.h>
-#include <include/core/SkTypeface.h>
-#include <include/core/SkData.h>
-#include <modules/skparagraph/include/FontCollection.h>
-#include <modules/skparagraph/include/TypefaceFontProvider.h>
-#if defined(__ANDROID__)
-#include <include/ports/SkFontMgr_android.h>
-#elif defined(_WIN32)
-#include <include/ports/SkTypeface_win.h>
-#elif !defined(__EMSCRIPTEN__)
-#include <include/ports/SkFontMgr_fontconfig.h>
-#endif
+
+#include <nisaba/text/font_system.hpp>
+
+#include <cstdint>
+#include <memory>
+#include <span>
 
 namespace enki {
 
 namespace {
-    static sk_sp<skia::textlayout::TypefaceFontProvider> g_custom_font_provider = nullptr;
-    static sk_sp<skia::textlayout::FontCollection> g_font_collection = nullptr;
 
-    void initFontCollection() {
-        if (!g_font_collection) {
-            g_font_collection = sk_make_sp<skia::textlayout::FontCollection>();
-#if defined(__ANDROID__)
-            auto mgr = SkFontMgr_New_Android(nullptr);
-            if (!mgr) mgr = SkFontMgr::RefDefault();
-            g_font_collection->setDefaultFontManager(mgr, "Roboto");
-#elif defined(_WIN32)
-            g_font_collection->setDefaultFontManager(SkFontMgr_New_DirectWrite(), "Segoe UI");
-#elif defined(__EMSCRIPTEN__)
-            g_font_collection->setDefaultFontManager(SkFontMgr::RefDefault(), "sans-serif");
+std::unique_ptr<nisaba::text::FontSystem> g_font_system;
+
+nisaba::text::FontSystem& ensureFontSystem() {
+    if (!g_font_system) {
+#if defined(__EMSCRIPTEN__)
+        g_font_system = std::make_unique<nisaba::text::FontSystem>();
+        (void)g_font_system->load_font_file("/assets/fonts/Enki-Regular.ttf", 0, "sans-serif");
+        (void)g_font_system->load_font_file("/assets/fonts/Enki-Bold.ttf", 0, "sans-serif");
 #else
-            auto mgr = SkFontMgr_New_FontConfig(nullptr);
-            if (!mgr) mgr = SkFontMgr::RefDefault();
-            g_font_collection->setDefaultFontManager(mgr);
+        g_font_system = std::make_unique<nisaba::text::FontSystem>(
+            nisaba::text::FontSystem::with_system_fonts(true)
+        );
 #endif
-            
-            g_custom_font_provider = sk_make_sp<skia::textlayout::TypefaceFontProvider>();
-            g_font_collection->setAssetFontManager(g_custom_font_provider);
-            
-            g_font_collection->enableFontFallback();
-        }
     }
+    return *g_font_system;
 }
 
+} // namespace
+
 bool FontManager::loadFont(const std::string& path, const std::string& alias) {
-    initFontCollection();
+    auto& fs = ensureFontSystem();
     std::string resolved = resolveAssetPath(path);
-    sk_sp<SkTypeface> typeface = SkTypeface::MakeFromFile(resolved.c_str());
-    if (!typeface) {
-        return false;
-    }
-    g_custom_font_provider->registerTypeface(std::move(typeface), SkString(alias.c_str()));
-    return true;
+    return fs.load_font_file(resolved, 0, alias).has_value();
 }
 
 bool FontManager::loadFontFromMemory(const void* data, size_t size, const std::string& alias) {
     if (!data || size == 0) return false;
-    initFontCollection();
-    sk_sp<SkData> sk_data = SkData::MakeWithCopy(data, size);
-    if (!sk_data) return false;
-    sk_sp<SkTypeface> typeface = SkTypeface::MakeFromData(std::move(sk_data));
-    if (!typeface) {
-        return false;
-    }
-    g_custom_font_provider->registerTypeface(std::move(typeface), SkString(alias.c_str()));
-    return true;
+    auto& fs = ensureFontSystem();
+    auto bytes = std::span<const uint8_t>(static_cast<const uint8_t*>(data), size);
+    return fs.load_font_data(bytes, 0, alias).has_value();
 }
 
 void* FontManager::getNativeFontCollection() {
-    initFontCollection();
-    return g_font_collection.get();
+    return &ensureFontSystem();
 }
 
 } // namespace enki

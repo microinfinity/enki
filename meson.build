@@ -704,9 +704,11 @@ endif
 # ============================================================
 # Audio Subsystem (Capture & FFT DSP Analyzer)
 # ============================================================
+enki_link_whole = []
 if pulse_dep.found() or host_machine.system() == 'windows'
   subdir('modules/audio')
   enki_deps += audio_dep
+  enki_link_whole += audio_lib
   enki_sources += files('src/widgets/audio_waveform.cpp')
 endif
 
@@ -716,6 +718,7 @@ endif
 if avcodec_dep.found()
   subdir('modules/video')
   enki_deps += video_dep
+  enki_link_whole += libenki_video
   enki_sources += files('src/widgets/video_player.cpp')
 endif
 
@@ -734,6 +737,7 @@ lottie_rendering_lib = static_library('enki_lottie_rendering',
   cpp_args : lottie_cpp_args,
   pic : true,
 )
+enki_link_whole += lottie_rendering_lib
 
 # ============================================================
 # Library target
@@ -742,7 +746,7 @@ enki_lib = library('enki',
   enki_sources,
   include_directories : enki_platform_inc,
   dependencies : enki_deps,
-  link_whole : [lottie_rendering_lib],
+  link_whole : enki_link_whole,
   install : true,
 )
 
@@ -758,6 +762,12 @@ enki_dep = declare_dependency(
 install_subdir('include/enki', install_dir : get_option('includedir'))
 install_subdir('core/layout_engine', install_dir : get_option('includedir'))
 install_subdir(is_windows ? 'core/Skia-Windows/include' : 'core/skia/include', install_dir : get_option('includedir') / 'enki' / 'skia')
+if pulse_dep.found() or host_machine.system() == 'windows'
+  install_subdir('modules/audio/include/audio', install_dir : get_option('includedir'))
+endif
+if avcodec_dep.found()
+  install_subdir('modules/video/include/video', install_dir : get_option('includedir'))
+endif
 
 # ============================================================
 # Generate pkg-config file

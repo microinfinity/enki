@@ -44,6 +44,7 @@ libenki_video = static_library('enki_video',
   video_sources,
   include_directories : video_inc,
   dependencies : video_deps,
+  pic : true,
   install : false,
 )
 
